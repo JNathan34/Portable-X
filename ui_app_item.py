@@ -114,12 +114,14 @@ class AppListItem(AnimatableWidget):
     def __init__(self, name, icon_path, exe_path, is_favorite=False, is_hidden=False, category="Other", version="", description="", parent=None):
         super().__init__(parent)
         self.name = name
+        self._name_lower = (name or "").lower()
         self.exe_path = exe_path
         self.is_favorite = is_favorite
         self.is_hidden = is_hidden
         self.category = category
         self.version = version
         self.description = description
+        self._desc_lower = (description or "").lower()
         self.icon_pixmap = None
         
         self.tooltip_win = None
@@ -319,6 +321,7 @@ class AppGridItem(AnimatableWidget):
     def __init__(self, name, icon_path, exe_path, is_favorite=False, is_hidden=False, category="Other", version="", description="", parent=None, tile_width=110, tile_height=90, font_size=None):
         super().__init__(parent)
         self.name = name
+        self._name_lower = (name or "").lower()
         self.display_name = (name.split()[0] if name else "")
         self.exe_path = exe_path
         self.is_favorite = is_favorite
@@ -326,6 +329,7 @@ class AppGridItem(AnimatableWidget):
         self.category = category
         self.version = version
         self.description = description
+        self._desc_lower = (description or "").lower()
         self.icon_pixmap = None
 
         self.tooltip_win = None

@@ -5,7 +5,7 @@ APP_NAME = "Portable X"
 APP_AUTHOR = "Jacob Nathan"
 
 VERSION_FILE_NAME = "version.txt"
-DEFAULT_APP_VERSION = "1.1.0"
+DEFAULT_APP_VERSION = "1.2.0"
 
 # GitHub update source (optional).
 # You can override this at runtime via settings.ini:
@@ -14,6 +14,21 @@ DEFAULT_APP_VERSION = "1.1.0"
 DEFAULT_GITHUB_REPO = "JNathan34/Portable-X"
 
 DEFAULT_UPDATE_CHECK_INTERVAL_HOURS = 24
+
+# Optional GitHub token for private repos (NOT recommended to hardcode).
+# Prefer using:
+# - PORTABLEX_GITHUB_TOKEN env var, or
+# - PortableApps\PortableX\Data\github_token.txt
+# If you still want it compiled into the exe, set this before building.
+DEFAULT_GITHUB_TOKEN = ""
+
+# Ownership verification (optional but can be enforced by main.py).
+# If enabled, the app requires an ownership token that can access this repo.
+# Keep this repo private if you want the token check to act as an "ownership" gate.
+OWNERSHIP_GITHUB_REPO = DEFAULT_GITHUB_REPO
+OWNERSHIP_CACHE_DAYS = 7
+OWNERSHIP_TOKEN_FILENAME = "ownership_token.txt"
+BLOCK_OWNERSHIP_TOKEN_MATCHES_UPDATE_TOKEN = True
 
 
 def get_base_dir():

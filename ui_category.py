@@ -169,9 +169,20 @@ class CategoryItem(QWidget):
     def __init__(self, name, icon_path, apps, parent=None, lazy=True):
         super().__init__(parent)
         self.name = name
+        self._name_lower = (name or "").lower()
         self.apps_data = apps
         self.expanded = False
         self._items_built = False
+        try:
+            for app in self.apps_data or []:
+                if not isinstance(app, dict):
+                    continue
+                if "_name_lower" not in app:
+                    app["_name_lower"] = str(app.get("name", "") or "").lower()
+                if "_desc_lower" not in app:
+                    app["_desc_lower"] = str(app.get("description", "") or "").lower()
+        except Exception:
+            pass
         
         self.layout = QVBoxLayout(self)
         self.layout.setContentsMargins(0, 0, 0, 0)
@@ -264,30 +275,57 @@ class CategoryItem(QWidget):
         self._set_content_visible(self.expanded, animate=animate)
 
     def filter(self, text, search_descriptions=False):
-        if text:
+        query = (text or "").lower()
+        if not query:
+            self.show()
+            if self._items_built:
+                for item in self.app_items:
+                    item.show()
+            self._set_content_visible(self.expanded, animate=False)
+            self.header.set_expanded(self.expanded)  # Restore state
+            return
+
+        # Fast path: category name matches -> show everything in this category
+        if query in self._name_lower:
             self._ensure_items()
-        match_cat = text in self.name.lower()
+            for item in self.app_items:
+                item.show()
+            self.show()
+            self._set_content_visible(True, animate=False)
+            self.header.set_expanded(True)
+            return
+
+        # Avoid building all child widgets just to check matches.
+        matches = set()
+        try:
+            for idx, app in enumerate(self.apps_data or []):
+                if isinstance(app, dict):
+                    name_l = app.get("_name_lower", "")
+                    desc_l = app.get("_desc_lower", "")
+                else:
+                    name_l = str(getattr(app, "name", "") or "").lower()
+                    desc_l = str(getattr(app, "description", "") or "").lower()
+                if query in name_l or (search_descriptions and query in desc_l):
+                    matches.add(idx)
+        except Exception:
+            matches = set()
+
+        if not matches:
+            self.hide()
+            return
+
+        self._ensure_items()
         has_visible_app = False
-        
-        for item in self.app_items:
-            name_match = text in item.name.lower()
-            desc_match = search_descriptions and text in (item.description or "").lower()
-            if name_match or desc_match:
+        for idx, item in enumerate(self.app_items):
+            if idx in matches:
                 item.show()
                 has_visible_app = True
             else:
-                if match_cat:
-                    item.show()
-                else:
-                    item.hide()
-        
-        if match_cat or has_visible_app:
+                item.hide()
+
+        if has_visible_app:
             self.show()
-            if has_visible_app and text:
-                self._set_content_visible(True, animate=False)
-                self.header.set_expanded(True)
-            elif not text:
-                self._set_content_visible(self.expanded, animate=False)
-                self.header.set_expanded(self.expanded) # Restore state
+            self._set_content_visible(True, animate=False)
+            self.header.set_expanded(True)
         else:
             self.hide()

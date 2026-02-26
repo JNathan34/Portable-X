@@ -19,7 +19,12 @@ import update_checker
 import fix_settings
 from app_info import (
     DEFAULT_GITHUB_REPO,
+    DEFAULT_GITHUB_TOKEN,
     DEFAULT_UPDATE_CHECK_INTERVAL_HOURS,
+    OWNERSHIP_CACHE_DAYS,
+    OWNERSHIP_GITHUB_REPO,
+    OWNERSHIP_TOKEN_FILENAME,
+    BLOCK_OWNERSHIP_TOKEN_MATCHES_UPDATE_TOKEN,
     get_app_display_name,
     get_app_version,
 )
@@ -250,13 +255,14 @@ class UpdateCheckWorker(QObject):
     finished = Signal(dict)
     error = Signal(str)
 
-    def __init__(self, repo):
+    def __init__(self, repo, token=""):
         super().__init__()
         self.repo = repo
+        self.token = token or ""
 
     def run(self):
         try:
-            result = update_checker.get_latest_github_release(self.repo)
+            result = update_checker.get_latest_github_release(self.repo, token=self.token)
             self.finished.emit(result)
         except Exception as e:
             self.error.emit(str(e))
@@ -339,6 +345,7 @@ class LauncherWindow(QMainWindow):
         self.fade_enabled = self.settings.get("fade", True)
         self.menu_key = self.settings.get("menu_key", "Ctrl+R")
         self.mini_key = self.settings.get("mini_key", "Ctrl+E")
+        self.disable_keybinds = self.settings.get("disable_keybinds", False)
         self.gui_scale = self.settings.get("gui_scale", "1.0")
         self.collapse_on_minimize = self.settings.get("collapse_on_minimize", True)
         self.remember_last_screen = self.settings.get("remember_last_screen", False)
@@ -368,8 +375,9 @@ class LauncherWindow(QMainWindow):
         self.mini_pinned_apps = self.settings.get("mini_pinned_apps", [])
         self.search_descriptions = self.settings.get("search_descriptions", True)
         self.keep_visible_after_launch = self.settings.get("keep_visible_after_launch", True)
-        self.start_minimized = self.settings.get("start_minimized", True)
-        self.show_search_bar = self.settings.get("show_search_bar", False)
+        self.start_minimized = self.settings.get("start_minimized", False)
+        self.show_search_bar = self.settings.get("show_search_bar", True)
+        self.focus_search_on_open = self.settings.get("focus_search_on_open", False)
         self.show_in_taskbar = self.settings.get("show_in_taskbar", False)
         self.theme_mode = self.settings.get("theme_mode", "system")
         self.accent_color = self.settings.get("accent_color", "")
@@ -428,6 +436,13 @@ class LauncherWindow(QMainWindow):
         # Stack for Main View vs Options
         self.main_stack = QStackedWidget()
         self.main_layout.addWidget(self.main_stack)
+
+        # Search debounce (prevents UI stalls when typing)
+        self._pending_search_text = ""
+        self._search_debounce_timer = QTimer(self)
+        self._search_debounce_timer.setSingleShot(True)
+        self._search_debounce_timer.setInterval(60)
+        self._search_debounce_timer.timeout.connect(lambda: self.filter_apps(self._pending_search_text))
         
         # 2. Middle Section (Splitter: Apps | Quick Buttons)
         self.setup_middle_section()
@@ -492,6 +507,256 @@ class LauncherWindow(QMainWindow):
 
         QTimer.singleShot(0, self.maybe_show_notice)
         QTimer.singleShot(2500, self.maybe_auto_check_updates)
+
+    def _ownership_token_path(self):
+        try:
+            return os.path.join(get_data_dir(), OWNERSHIP_TOKEN_FILENAME)
+        except Exception:
+            return ""
+
+    def _ownership_repo(self):
+        # Prefer explicit ownership repo in settings.ini, then fall back to updates repo, then code default.
+        try:
+            config, _ = self.get_settings()
+            repo = (config.get("Ownership", "Repo", fallback="") or "").strip()
+            if repo:
+                return repo
+        except Exception:
+            pass
+        try:
+            repo = (self._updates_repo() or "").strip()
+            if repo:
+                return repo
+        except Exception:
+            pass
+        return str(OWNERSHIP_GITHUB_REPO or "").strip()
+
+    def _ownership_token_present(self):
+        token = (os.environ.get("PORTABLEX_OWNERSHIP_TOKEN") or "").strip()
+        if token:
+            return True
+        path = self._ownership_token_path()
+        if not path or not os.path.exists(path):
+            return False
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                return bool((f.read() or "").strip())
+        except Exception:
+            return False
+
+    def _prompt_and_save_ownership_token(self):
+        token, ok = QInputDialog.getText(
+            self,
+            "Ownership Token",
+            "Enter your ownership token to unlock Portable X:",
+            QLineEdit.Password,
+        )
+        if not ok:
+            return ""
+        token = (token or "").strip()
+        if not token:
+            return ""
+        path = self._ownership_token_path()
+        if not path:
+            return ""
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+        except Exception:
+            pass
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(token)
+        except Exception:
+            return ""
+        return token
+
+    def _read_ownership_token_value(self):
+        token = (os.environ.get("PORTABLEX_OWNERSHIP_TOKEN") or "").strip()
+        if token:
+            return token
+        path = self._ownership_token_path()
+        if not path or not os.path.exists(path):
+            return ""
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                return (f.read() or "").strip()
+        except Exception:
+            return ""
+
+    def _ensure_ownership_token_present(self):
+        if self._ownership_token_present():
+            return True
+        token = self._prompt_and_save_ownership_token()
+        return bool(token)
+
+    def _ensure_ownership_verified(self):
+        repo = self._ownership_repo()
+        if not repo or "/" not in repo:
+            return True
+
+        def _token_fingerprint(value):
+            try:
+                return hashlib.sha256((value or "").encode("utf-8")).hexdigest()[:16]
+            except Exception:
+                return ""
+
+        def _update_token_fingerprint():
+            if not bool(BLOCK_OWNERSHIP_TOKEN_MATCHES_UPDATE_TOKEN):
+                return ""
+            try:
+                update_token = (self._updates_github_token() or "").strip()
+            except Exception:
+                update_token = ""
+            if not update_token:
+                return ""
+            return _token_fingerprint(update_token)
+
+        def _token_source():
+            token = (os.environ.get("PORTABLEX_OWNERSHIP_TOKEN") or "").strip()
+            if token:
+                return "env", token
+            return "file", self._read_ownership_token_value()
+
+        def _cache_path():
+            try:
+                return os.path.join(get_data_dir(), "ownership_cache.json")
+            except Exception:
+                return ""
+
+        def _cache_valid(repo_value, token_fp):
+            path = _cache_path()
+            if not path or not os.path.exists(path):
+                return False
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if not isinstance(data, dict):
+                    return False
+                if str(data.get("repo") or "").strip() != str(repo_value or "").strip():
+                    return False
+                if str(data.get("token_fp") or "").strip() != str(token_fp or "").strip():
+                    return False
+                epoch = float(data.get("verified_epoch") or 0.0)
+                if epoch <= 0:
+                    return False
+                days = float(OWNERSHIP_CACHE_DAYS or 0)
+                if days <= 0:
+                    return False
+                return (time.time() - epoch) < (days * 86400.0)
+            except Exception:
+                return False
+
+        def _write_cache(repo_value, token_fp):
+            path = _cache_path()
+            if not path:
+                return
+            try:
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(
+                        {
+                            "repo": str(repo_value or "").strip(),
+                            "token_fp": str(token_fp or "").strip(),
+                            "verified_epoch": float(time.time()),
+                        },
+                        f,
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+            except Exception:
+                pass
+
+        def _delete_token_file():
+            path = self._ownership_token_path()
+            if not path:
+                return
+            try:
+                if os.path.exists(path):
+                    os.remove(path)
+            except Exception:
+                pass
+
+        while True:
+            src, token = _token_source()
+            if not token:
+                token = self._prompt_and_save_ownership_token()
+                if not token:
+                    return False
+                src, token = _token_source()
+                if not token:
+                    return False
+
+            token_fp = _token_fingerprint(token)
+            update_fp = _update_token_fingerprint()
+            if update_fp and token_fp and token_fp == update_fp:
+                msg = QMessageBox(self)
+                msg.setIcon(QMessageBox.Warning)
+                msg.setWindowTitle("Ownership Token Not Allowed")
+                msg.setText("The ownership token cannot be the same as the update token.")
+                msg.setInformativeText("Enter a different token for ownership verification.")
+                msg.addButton("OK", QMessageBox.AcceptRole)
+                msg.exec()
+                # If the token came from a file, clear it to force re-entry.
+                if src == "file":
+                    _delete_token_file()
+                else:
+                    return False
+                continue
+
+            if token_fp and _cache_valid(repo, token_fp):
+                return True
+
+            dlg = None
+            try:
+                dlg = QProgressDialog("Verifying ownership...", None, 0, 0, self)
+                dlg.setWindowTitle("Portable X")
+                dlg.setWindowModality(Qt.WindowModal)
+                dlg.setMinimumDuration(0)
+                dlg.setAutoClose(False)
+                dlg.setAutoReset(False)
+                try:
+                    dlg.setCancelButton(None)
+                except Exception:
+                    pass
+                dlg.show()
+            except Exception:
+                dlg = None
+
+            error_text = ""
+            try:
+                update_checker.verify_github_repo_metadata_only(repo, token, timeout=6.0)
+                if token_fp:
+                    _write_cache(repo, token_fp)
+                return True
+            except Exception as e:
+                error_text = str(e)
+            finally:
+                try:
+                    if dlg:
+                        dlg.close()
+                except Exception:
+                    pass
+
+            msg = QMessageBox(self)
+            msg.setIcon(QMessageBox.Warning)
+            msg.setWindowTitle("Ownership Verification Failed")
+            msg.setText("Unable to verify ownership.")
+            if repo:
+                msg.setDetailedText(f"Repo: {repo}")
+            msg.setInformativeText(error_text or "Unknown error.")
+            retry_btn = msg.addButton("Retry", QMessageBox.AcceptRole)
+            new_btn = None
+            if src == "file":
+                new_btn = msg.addButton("Enter new token", QMessageBox.ActionRole)
+            msg.addButton("Cancel", QMessageBox.RejectRole)
+            msg.setDefaultButton(retry_btn)
+            msg.exec()
+            clicked = msg.clickedButton()
+            if new_btn and clicked == new_btn:
+                _delete_token_file()
+                continue
+            if clicked == retry_btn:
+                continue
+            return False
 
     def _set_app_locked(self, locked):
         self._app_locked = locked
@@ -572,6 +837,40 @@ class LauncherWindow(QMainWindow):
     def apply_search_bar_visibility(self):
         if hasattr(self, "search_container"):
             self.search_container.setVisible(self.show_search_bar)
+            if not self.show_search_bar:
+                try:
+                    if hasattr(self, "search_bar") and self.search_bar and hasattr(self.search_bar, "input"):
+                        self.search_bar.input.clearFocus()
+                except Exception:
+                    pass
+
+    def _queue_search_filter(self, text):
+        self._pending_search_text = text
+        timer = getattr(self, "_search_debounce_timer", None)
+        if timer:
+            timer.start()
+        else:
+            self.filter_apps(text)
+
+    def _maybe_focus_main_search(self):
+        if not getattr(self, "focus_search_on_open", False):
+            return
+        if getattr(self, "main_stack", None) and self.main_stack.currentIndex() != 0:
+            return
+        if not getattr(self, "show_search_bar", False):
+            return
+        search_bar = getattr(self, "search_bar", None)
+        if not search_bar or not hasattr(search_bar, "input"):
+            return
+        try:
+            if getattr(self, "search_container", None) and not self.search_container.isVisible():
+                return
+        except Exception:
+            pass
+        try:
+            search_bar.input.setFocus(Qt.TabFocusReason)
+        except Exception:
+            pass
 
     def _quick_button_visible(self, name):
         visibility = {
@@ -749,7 +1048,7 @@ class LauncherWindow(QMainWindow):
 
         self.search_bar = SearchBar()
         self.search_bar.setFixedHeight(32)    # slim search bar
-        self.search_bar.textChanged.connect(self.filter_apps)
+        self.search_bar.textChanged.connect(self._queue_search_filter)
 
         self.profile_pic = ProfilePicture()
         self.profile_pic.setFixedSize(36, 36) # neat, consistent avatar size
@@ -1384,6 +1683,7 @@ class LauncherWindow(QMainWindow):
             if not self.isActiveWindow():
                 self.activateWindow()
                 self.raise_()
+                QTimer.singleShot(0, self._maybe_focus_main_search)
                 return
             self._maybe_reset_home_state()
             if self.collapse_on_minimize:
@@ -1394,6 +1694,9 @@ class LauncherWindow(QMainWindow):
             self.animate_show()
 
     def animate_show(self):
+        # Ownership check: enforce token presence and verification each time opened.
+        if not self._ensure_ownership_verified():
+            return
         if self.require_app_password and self._password_is_set():
             if self._is_trusted_device():
                 self._set_app_locked(False)
@@ -1548,6 +1851,7 @@ class LauncherWindow(QMainWindow):
     def _finish_show(self):
         self._is_showing = False
         self._target_rect = None
+        QTimer.singleShot(0, self._maybe_focus_main_search)
 
     def _finish_hide(self):
         self._is_hiding = False
@@ -1590,6 +1894,9 @@ class LauncherWindow(QMainWindow):
             # Unregister previous hotkey to avoid conflicts
             user32.UnregisterHotKey(0, self.hotkey_id)
             user32.UnregisterHotKey(0, self.mini_hotkey_id)
+
+            if getattr(self, "disable_keybinds", False):
+                return
             
             def _parse_hotkey(key_str):
                 parts = key_str.split('+')
@@ -1623,13 +1930,22 @@ class LauncherWindow(QMainWindow):
             if not hasattr(self, 'options_shortcut'):
                 self.options_shortcut = QShortcut(QKeySequence(self.menu_key), self)
                 self.options_shortcut.activated.connect(self.toggle_app_visibility)
-            else:
-                self.options_shortcut.setKey(QKeySequence(self.menu_key))
             if not hasattr(self, 'mini_shortcut'):
                 self.mini_shortcut = QShortcut(QKeySequence(self.mini_key), self)
                 self.mini_shortcut.activated.connect(self.show_tray_menu_from_hotkey)
-            else:
+
+            disabled = bool(getattr(self, "disable_keybinds", False))
+            try:
+                self.options_shortcut.setEnabled(not disabled)
+                self.mini_shortcut.setEnabled(not disabled)
+            except Exception:
+                pass
+            if not disabled:
+                self.options_shortcut.setKey(QKeySequence(self.menu_key))
                 self.mini_shortcut.setKey(QKeySequence(self.mini_key))
+            else:
+                self.options_shortcut.setKey(QKeySequence())
+                self.mini_shortcut.setKey(QKeySequence())
 
     def nativeEvent(self, eventType, message):
         # Hotkey handled via HotkeyFilter when registered on thread queue
@@ -1870,6 +2186,7 @@ class LauncherWindow(QMainWindow):
             "fade": config.getboolean("Settings", "FadeAnimation", fallback=True),
             "menu_key": config.get("Settings", "MenuKey", fallback="Ctrl+R"),
             "mini_key": config.get("Settings", "MiniKey", fallback="Ctrl+E"),
+            "disable_keybinds": config.getboolean("Settings", "DisableKeybinds", fallback=False),
             "gui_scale": config.get("Settings", "GuiScale", fallback="1.0"),
             "collapse_on_minimize": config.getboolean("Settings", "CollapseOnMinimize", fallback=True),
             "remember_last_screen": config.getboolean("Settings", "RememberLastScreen", fallback=False),
@@ -1897,8 +2214,9 @@ class LauncherWindow(QMainWindow):
             "mini_pinned_apps": self._parse_pinned_apps(config.get("Settings", "MiniPinnedApps", fallback="")),
             "search_descriptions": config.getboolean("Settings", "SearchDescriptions", fallback=True),
             "keep_visible_after_launch": config.getboolean("Settings", "KeepVisibleAfterLaunch", fallback=True),
-            "start_minimized": config.getboolean("Settings", "StartMinimized", fallback=True),
-            "show_search_bar": config.getboolean("Settings", "ShowSearchBar", fallback=False),
+            "start_minimized": config.getboolean("Settings", "StartMinimized", fallback=False),
+            "show_search_bar": config.getboolean("Settings", "ShowSearchBar", fallback=True),
+            "focus_search_on_open": config.getboolean("Settings", "FocusSearchOnOpen", fallback=False),
             "show_in_taskbar": config.getboolean("Settings", "ShowInTaskbar", fallback=False),
             "confirm_launch": config.getboolean("Settings", "ConfirmLaunch", fallback=False),
             "confirm_web": config.getboolean("Settings", "ConfirmWeb", fallback=False),
@@ -2410,6 +2728,7 @@ class LauncherWindow(QMainWindow):
         else:
             self.raise_()
             self.activateWindow()
+            QTimer.singleShot(0, self._maybe_focus_main_search)
 
     def open_keybind_settings(self):
         self.show_options_menu()
@@ -2418,6 +2737,7 @@ class LauncherWindow(QMainWindow):
         else:
             self.raise_()
             self.activateWindow()
+            QTimer.singleShot(0, self._maybe_focus_main_search)
         if hasattr(self, "options_panel") and self.options_panel:
             try:
                 self.options_panel.set_category("Shortcuts")
@@ -2451,6 +2771,7 @@ class LauncherWindow(QMainWindow):
         self.settings["fade"] = self.fade_enabled
         self.settings["menu_key"] = self.menu_key
         self.settings["mini_key"] = self.mini_key
+        self.settings["disable_keybinds"] = self.disable_keybinds
         self.settings["gui_scale"] = self.gui_scale
         self.settings["collapse_on_minimize"] = self.collapse_on_minimize
         self.settings["remember_last_screen"] = self.remember_last_screen
@@ -2471,6 +2792,7 @@ class LauncherWindow(QMainWindow):
         self.settings["keep_visible_after_launch"] = self.keep_visible_after_launch
         self.settings["start_minimized"] = self.start_minimized
         self.settings["show_search_bar"] = self.show_search_bar
+        self.settings["focus_search_on_open"] = self.focus_search_on_open
         self.settings["show_in_taskbar"] = self.show_in_taskbar
         self.settings["confirm_launch"] = self.confirm_launch
         self.settings["confirm_web"] = self.confirm_web
@@ -2529,6 +2851,7 @@ class LauncherWindow(QMainWindow):
         self.options_panel.expand_default_toggled.connect(self.set_expand_default)
         self.options_panel.accordion_toggled.connect(self.set_accordion_mode)
         self.options_panel.fade_toggled.connect(self.set_fade_enabled)
+        self.options_panel.disable_keybinds_toggled.connect(self.set_disable_keybinds)
         self.options_panel.keybind_changed.connect(lambda x: self.update_setting("Settings", "MenuKey", x))
         self.options_panel.mini_keybind_changed.connect(lambda x: self.update_setting("Settings", "MiniKey", x))
         self.options_panel.gui_scale_changed.connect(self.set_gui_scale)
@@ -2540,6 +2863,7 @@ class LauncherWindow(QMainWindow):
         self.options_panel.keep_visible_toggled.connect(self.set_keep_visible_after_launch)
         self.options_panel.start_minimized_toggled.connect(self.set_start_minimized)
         self.options_panel.show_search_toggled.connect(self.set_show_search_bar)
+        self.options_panel.focus_search_toggled.connect(lambda v: self.update_setting("Settings", "FocusSearchOnOpen", v))
         self.options_panel.show_in_taskbar_toggled.connect(self.set_show_in_taskbar)
         self.options_panel.confirm_launch_toggled.connect(self.set_confirm_launch)
         self.options_panel.confirm_web_toggled.connect(self.set_confirm_web)
@@ -3139,6 +3463,65 @@ class LauncherWindow(QMainWindow):
         repo = repo or DEFAULT_GITHUB_REPO
         return enabled, repo, max(1.0, interval_hours), last_check_epoch
 
+    def _updates_github_token(self):
+        token = (os.environ.get("PORTABLEX_GITHUB_TOKEN") or "").strip()
+        if token:
+            return token
+        token = (DEFAULT_GITHUB_TOKEN or "").strip()
+        if token:
+            return token
+
+        # Portable token file (kept out of settings.ini)
+        try:
+            path = os.path.join(get_data_dir(), "github_token.txt")
+            if os.path.exists(path):
+                with open(path, "r", encoding="utf-8") as f:
+                    token = (f.read() or "").strip()
+                if token:
+                    return token
+        except Exception:
+            pass
+        try:
+            config, _ = self.get_settings()
+            token = (config.get("Updates", "GitHubToken", fallback="") or "").strip()
+            if not token:
+                token = (config.get("Updates", "GithubToken", fallback="") or "").strip()
+            if not token:
+                token = (config.get("Updates", "Token", fallback="") or "").strip()
+            return token
+        except Exception:
+            return ""
+
+    def set_updates_github_token(self):
+        try:
+            token, ok = QInputDialog.getText(
+                self,
+                "GitHub Update Token",
+                "Paste your GitHub token (saved to Data\\github_token.txt):",
+                QLineEdit.Password,
+            )
+            if not ok:
+                return
+            token = (token or "").strip()
+            if not token:
+                QMessageBox.information(self, "Updates", "No token entered.")
+                return
+            path = os.path.join(get_data_dir(), "github_token.txt")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(token)
+            QMessageBox.information(self, "Updates", "Token saved.")
+        except Exception as e:
+            QMessageBox.warning(self, "Updates", f"Failed to save token.\n\n{e}")
+
+    def clear_updates_github_token(self):
+        try:
+            path = os.path.join(get_data_dir(), "github_token.txt")
+            if os.path.exists(path):
+                os.remove(path)
+            QMessageBox.information(self, "Updates", "Token cleared.")
+        except Exception as e:
+            QMessageBox.warning(self, "Updates", f"Failed to clear token.\n\n{e}")
+
     def _write_settings_value_quiet(self, section, key, value):
         try:
             config, path = self.get_settings()
@@ -3187,6 +3570,7 @@ class LauncherWindow(QMainWindow):
             return
 
         _, repo, _, _ = self._read_updates_config()
+        token = self._updates_github_token()
         if not repo:
             if not manual:
                 return
@@ -3198,6 +3582,10 @@ class LauncherWindow(QMainWindow):
                 "Add this to your settings.ini:\n\n"
                 "[Updates]\n"
                 "Repo = owner/repo\n\n"
+                "If your repo is private:\n"
+                "- Set PORTABLEX_GITHUB_TOKEN env var, or\n"
+                "- Create Data\\github_token.txt, or\n"
+                "- Add GitHubToken = <token>\n\n"
                 "Then try again."
             )
             open_btn = msg.addButton("Open settings.ini", QMessageBox.ActionRole)
@@ -3234,7 +3622,7 @@ class LauncherWindow(QMainWindow):
 
         try:
             self._update_thread = QThread(self)
-            self._update_worker = UpdateCheckWorker(repo)
+            self._update_worker = UpdateCheckWorker(repo, token)
             self._update_worker.moveToThread(self._update_thread)
             self._update_thread.started.connect(self._update_worker.run)
             # Connect directly to ensure the slot runs on the GUI thread (queued connection).
@@ -3633,6 +4021,10 @@ class LauncherWindow(QMainWindow):
 
     def show_grid_view_from_list(self):
         self._list_back_to_grid = False
+        try:
+            self.register_global_hotkey()
+        except Exception:
+            pass
         self._merge_favorites_in_list = False
         if hasattr(self, "app_list_header") and self.app_list_header:
             self.app_list_header.hide()
@@ -3902,6 +4294,14 @@ class LauncherWindow(QMainWindow):
     def set_fade_enabled(self, enabled):
         self.fade_enabled = enabled
         self.update_setting("Settings", "FadeAnimation", "true" if enabled else "false")
+
+    def set_disable_keybinds(self, enabled):
+        self.disable_keybinds = enabled
+        self.update_setting("Settings", "DisableKeybinds", "true" if enabled else "false")
+        try:
+            self.register_global_hotkey()
+        except Exception:
+            pass
 
     def set_collapse_on_minimize(self, enabled):
         self.collapse_on_minimize = enabled
@@ -4568,6 +4968,7 @@ class LauncherWindow(QMainWindow):
         self.fade_enabled = self.settings["fade"]
         self.menu_key = self.settings["menu_key"]
         self.mini_key = self.settings.get("mini_key", "Ctrl+E")
+        self.disable_keybinds = self.settings.get("disable_keybinds", False)
         self.gui_scale = self.settings.get("gui_scale", "1.0")
         self.collapse_on_minimize = self.settings["collapse_on_minimize"]
         self.remember_last_screen = self.settings.get("remember_last_screen", False)
@@ -4596,6 +4997,7 @@ class LauncherWindow(QMainWindow):
         self.keep_visible_after_launch = self.settings["keep_visible_after_launch"]
         self.start_minimized = self.settings["start_minimized"]
         self.show_search_bar = self.settings["show_search_bar"]
+        self.focus_search_on_open = self.settings.get("focus_search_on_open", False)
         self.show_in_taskbar = self.settings.get("show_in_taskbar", False)
         self.confirm_launch = self.settings.get("confirm_launch", False)
         self.confirm_web = self.settings.get("confirm_web", False)
@@ -5109,23 +5511,52 @@ class LauncherWindow(QMainWindow):
                 self.refresh_apps()
                 return
         grid_query_active = self.view_mode == "grid" and text.strip()
-        text = text.lower()
-        for item in self.app_widgets:
-            if isinstance(item, CategoryItem):
-                if self._favorites_only:
-                    item.hide()
-                else:
-                    item.filter(text, self.search_descriptions)
-            else:
-                matches_text = text in item.name.lower() or (self.search_descriptions and text in (item.description or "").lower())
-                if self._favorites_only and not grid_query_active and not item.is_favorite:
-                    item.hide()
-                elif matches_text:
-                    item.show()
-                else:
-                    item.hide()
-        if hasattr(self, "_favorites_separator") and self._favorites_separator:
-            self._favorites_separator.setVisible(not self._favorites_only)
+        query_l = (text or "").lower()
+        container = None
+        if self.view_mode == "grid":
+            container = getattr(self, "app_grid_container", None)
+        else:
+            container = getattr(self, "app_list_container", None)
+        try:
+            if container:
+                container.setUpdatesEnabled(False)
+        except Exception:
+            container = None
+
+        try:
+            for item in self.app_widgets:
+                if isinstance(item, CategoryItem):
+                    if self._favorites_only:
+                        if item.isVisible():
+                            item.hide()
+                    else:
+                        item.filter(query_l, self.search_descriptions)
+                    continue
+
+                name_l = getattr(item, "_name_lower", None)
+                if name_l is None:
+                    name_l = str(getattr(item, "name", "") or "").lower()
+                desc_l = getattr(item, "_desc_lower", None)
+                if desc_l is None:
+                    desc_l = str(getattr(item, "description", "") or "").lower()
+
+                matches_text = query_l in name_l or (self.search_descriptions and query_l in desc_l)
+                should_show = matches_text
+                if self._favorites_only and not grid_query_active and not getattr(item, "is_favorite", False):
+                    should_show = False
+
+                if should_show != item.isVisible():
+                    item.setVisible(should_show)
+
+            if hasattr(self, "_favorites_separator") and self._favorites_separator:
+                self._favorites_separator.setVisible(not self._favorites_only)
+        finally:
+            try:
+                if container:
+                    container.setUpdatesEnabled(True)
+                    container.update()
+            except Exception:
+                pass
 
     # -------------------------------------------------------------------------
     # Custom Painting for the Main Container (Gradient + Rounded Corners)
@@ -5337,8 +5768,22 @@ if __name__ == "__main__":
     # Set Application Font
     font = QFont(FONT_FAMILY, 10)
     app.setFont(font)
-    
-    window = LauncherWindow()
+
+    def _read_ownership_repo():
+        # Prefer explicit ownership repo in settings.ini, then fall back to Updates/Repo, then code default.
+        repo = ""
+        try:
+            config = configparser.ConfigParser()
+            config.optionxform = str
+            path = get_settings_path()
+            config.read(path)
+            repo = (config.get("Ownership", "Repo", fallback="") or "").strip()
+            if not repo:
+                repo = (config.get("Updates", "Repo", fallback="") or "").strip()
+        except Exception:
+            repo = ""
+        repo = repo or str(OWNERSHIP_GITHUB_REPO or "").strip() or DEFAULT_GITHUB_REPO
+        return str(repo or "").strip()
 
     # Single-instance guard: one instance per executable path
     try:
@@ -5356,6 +5801,206 @@ if __name__ == "__main__":
         socket.waitForBytesWritten(200)
         socket.disconnectFromServer()
         sys.exit(0)
+
+    def _read_ownership_token():
+        token = (os.environ.get("PORTABLEX_OWNERSHIP_TOKEN") or "").strip()
+        if token:
+            return token
+        try:
+            path = os.path.join(get_data_dir(), OWNERSHIP_TOKEN_FILENAME)
+            if os.path.exists(path):
+                with open(path, "r", encoding="utf-8") as f:
+                    return (f.read() or "").strip()
+        except Exception:
+            pass
+        return ""
+
+    def _prompt_and_save_ownership_token():
+        token, ok = QInputDialog.getText(
+            None,
+            "Ownership Token",
+            "Enter your ownership token to unlock Portable X:",
+            QLineEdit.Password,
+        )
+        if not ok:
+            return ""
+        token = (token or "").strip()
+        if not token:
+            return ""
+        try:
+            path = os.path.join(get_data_dir(), OWNERSHIP_TOKEN_FILENAME)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(token)
+        except Exception:
+            return ""
+        return token
+
+    def _verify_ownership_or_exit():
+        repo = _read_ownership_repo()
+        if not repo or "/" not in repo:
+            return
+
+        def _token_fingerprint(value):
+            try:
+                return hashlib.sha256((value or "").encode("utf-8")).hexdigest()[:16]
+            except Exception:
+                return ""
+
+        def _read_update_token_fingerprint():
+            if not bool(BLOCK_OWNERSHIP_TOKEN_MATCHES_UPDATE_TOKEN):
+                return ""
+            update_token = (os.environ.get("PORTABLEX_GITHUB_TOKEN") or "").strip()
+            if not update_token:
+                update_token = (DEFAULT_GITHUB_TOKEN or "").strip()
+            if not update_token:
+                try:
+                    p = os.path.join(get_data_dir(), "github_token.txt")
+                    if os.path.exists(p):
+                        with open(p, "r", encoding="utf-8") as f:
+                            update_token = (f.read() or "").strip()
+                except Exception:
+                    update_token = ""
+            if not update_token:
+                return ""
+            return _token_fingerprint(update_token)
+
+        def _cache_path():
+            try:
+                return os.path.join(get_data_dir(), "ownership_cache.json")
+            except Exception:
+                return ""
+
+        def _cache_valid(repo_value, token_fp):
+            path = _cache_path()
+            if not path or not os.path.exists(path):
+                return False
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if not isinstance(data, dict):
+                    return False
+                if str(data.get("repo") or "").strip() != str(repo_value or "").strip():
+                    return False
+                if str(data.get("token_fp") or "").strip() != str(token_fp or "").strip():
+                    return False
+                epoch = float(data.get("verified_epoch") or 0.0)
+                if epoch <= 0:
+                    return False
+                days = float(OWNERSHIP_CACHE_DAYS or 0)
+                if days <= 0:
+                    return False
+                return (time.time() - epoch) < (days * 86400.0)
+            except Exception:
+                return False
+
+        def _write_cache(repo_value, token_fp):
+            path = _cache_path()
+            if not path:
+                return
+            try:
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(
+                        {
+                            "repo": str(repo_value or "").strip(),
+                            "token_fp": str(token_fp or "").strip(),
+                            "verified_epoch": float(time.time()),
+                        },
+                        f,
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+            except Exception:
+                pass
+
+        def _delete_token_file():
+            try:
+                path = os.path.join(get_data_dir(), OWNERSHIP_TOKEN_FILENAME)
+                if os.path.exists(path):
+                    os.remove(path)
+            except Exception:
+                pass
+
+        while True:
+            env_token = (os.environ.get("PORTABLEX_OWNERSHIP_TOKEN") or "").strip()
+            src = "env" if env_token else "file"
+            token = env_token or _read_ownership_token() or _prompt_and_save_ownership_token()
+            if not token:
+                QMessageBox.critical(None, "Ownership Verification Required", "Ownership token required.")
+                sys.exit(1)
+
+            token_fp = _token_fingerprint(token)
+            update_fp = _read_update_token_fingerprint()
+            if update_fp and token_fp and token_fp == update_fp:
+                QMessageBox.critical(
+                    None,
+                    "Ownership Token Not Allowed",
+                    "The ownership token cannot be the same as the update token.",
+                )
+                if src == "file":
+                    _delete_token_file()
+                    continue
+                sys.exit(1)
+            if token_fp and _cache_valid(repo, token_fp):
+                return
+
+            dlg = None
+            try:
+                dlg = QProgressDialog("Verifying ownership...", None, 0, 0, None)
+                dlg.setWindowTitle("Portable X")
+                dlg.setWindowModality(Qt.ApplicationModal)
+                dlg.setMinimumDuration(0)
+                dlg.setAutoClose(False)
+                dlg.setAutoReset(False)
+                try:
+                    dlg.setCancelButton(None)
+                except Exception:
+                    pass
+                dlg.show()
+                QApplication.processEvents()
+            except Exception:
+                dlg = None
+
+            error_text = ""
+            try:
+                update_checker.verify_github_repo_metadata_only(repo, token, timeout=6.0)
+                if token_fp:
+                    _write_cache(repo, token_fp)
+                return
+            except Exception as e:
+                error_text = str(e)
+            finally:
+                try:
+                    if dlg:
+                        dlg.close()
+                except Exception:
+                    pass
+
+            msg = QMessageBox()
+            msg.setIcon(QMessageBox.Warning)
+            msg.setWindowTitle("Ownership Verification Failed")
+            msg.setText("Unable to verify ownership.")
+            if repo:
+                msg.setDetailedText(f"Repo: {repo}")
+            msg.setInformativeText(error_text or "Unknown error.")
+            retry_btn = msg.addButton("Retry", QMessageBox.AcceptRole)
+            new_btn = None
+            if src == "file":
+                new_btn = msg.addButton("Enter new token", QMessageBox.ActionRole)
+            msg.addButton("Exit", QMessageBox.RejectRole)
+            msg.setDefaultButton(retry_btn)
+            msg.exec()
+            clicked = msg.clickedButton()
+            if new_btn and clicked == new_btn:
+                _delete_token_file()
+                continue
+            if clicked == retry_btn:
+                continue
+            sys.exit(1)
+
+    _verify_ownership_or_exit()
+
+    window = LauncherWindow()
 
     QLocalServer.removeServer(server_name)
     server = QLocalServer()
@@ -5395,12 +6040,13 @@ if __name__ == "__main__":
             pass
     if force_topmost:
         window._set_temp_always_on_top(True)
-    if window.start_minimized and not force_show:
+    start_hidden = bool(window.start_minimized and not force_show)
+    if start_hidden:
         window.hide()
     else:
         window.animate_show()
-        if force_show:
-            QTimer.singleShot(350, _force_foreground)
+        # Ensure window is actually brought forward on startup.
+        QTimer.singleShot(350, _force_foreground)
     QTimer.singleShot(500, window.launch_startup_apps)
     
     sys.exit(app.exec())

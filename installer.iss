@@ -1,6 +1,6 @@
 ; PortableX installer
 #define MyAppName "PortableX"
-#define MyAppVersion "1.1.0"
+#define MyAppVersion "1.2.0"
 #define MyAppPublisher "PortableX"
 #define MyAppExeName "PortableX.exe"
 
@@ -40,6 +40,12 @@ Source: "PortableApps\PortableX\Graphics\*"; DestDir: "{app}\PortableApps\Portab
 Source: "PortableApps\PortableX\Graphics\profilepic\*"; DestDir: "{app}\PortableApps\PortableX\Graphics\profilepic"; Flags: recursesubdirs createallsubdirs onlyifdoesntexist
 Source: "PortableApps\PortableX\Data\brave appinfo\appinfo\*"; DestDir: "{app}\PortableApps\PortableX\Data\brave appinfo\appinfo"; Flags: recursesubdirs createallsubdirs onlyifdoesntexist
 Source: "folder icons\*"; DestDir: "{app}\PortableApps\PortableX\folder icons"; Flags: recursesubdirs createallsubdirs
+#if FileExists("PortableApps\\PortableX\\Data\\github_token.txt")
+Source: "PortableApps\PortableX\Data\github_token.txt"; DestDir: "{app}\PortableApps\PortableX\Data"; Flags: ignoreversion
+#endif
+#if FileExists("PortableApps\\PortableX\\Data\\ownership_token.txt")
+Source: "PortableApps\PortableX\Data\ownership_token.txt"; DestDir: "{app}\PortableApps\PortableX\Data"; Flags: ignoreversion
+#endif
 Source: "PortableApps\PortableX\Graphics\browsericons\brave.png"; Flags: dontcopy
 Source: "PortableApps\PortableX\Graphics\browsericons\chrome.png"; Flags: dontcopy
 Source: "PortableApps\PortableX\Graphics\browsericons\edge.png"; Flags: dontcopy
@@ -60,6 +66,8 @@ Filename: "{cmd}"; Parameters: "/c attrib +h ""{app}\unins000.exe"""; Flags: run
 Filename: "{cmd}"; Parameters: "/c attrib +h ""{app}\unins000.dat"""; Flags: runhidden
 Filename: "{cmd}"; Parameters: "/c attrib +h ""{app}\icon.png"""; Flags: runhidden
 Filename: "{cmd}"; Parameters: "/c attrib +h ""{app}\_internal"""; Flags: runhidden
+Filename: "{cmd}"; Parameters: "/c if exist ""{app}\PortableApps\PortableX\Data\github_token.txt"" attrib +h ""{app}\PortableApps\PortableX\Data\github_token.txt"""; Flags: runhidden
+Filename: "{cmd}"; Parameters: "/c if exist ""{app}\PortableApps\PortableX\Data\ownership_token.txt"" attrib +h ""{app}\PortableApps\PortableX\Data\ownership_token.txt"""; Flags: runhidden
 Filename: "{app}\PortableX.exe"; Parameters: "--show-notice"; Description: "Open Portable X"; Flags: postinstall nowait skipifsilent
 Filename: "{cmd}"; Parameters: "/c start """" /min cmd /c ""ping 127.0.0.1 -n 6 >nul & del /f /q """"{srcexe}"""""""; Description: "Delete installer after finish"; Flags: postinstall unchecked skipifsilent runhidden nowait
 

@@ -2548,6 +2548,7 @@ class OptionsPanel(QWidget):
     expand_default_toggled = Signal(bool)
     accordion_toggled = Signal(bool)
     fade_toggled = Signal(bool)
+    disable_keybinds_toggled = Signal(bool)
     keybind_changed = Signal(str)
 
     collapse_on_minimize_toggled = Signal(bool)
@@ -2555,6 +2556,7 @@ class OptionsPanel(QWidget):
     keep_visible_toggled = Signal(bool)
     start_minimized_toggled = Signal(bool)
     show_search_toggled = Signal(bool)
+    focus_search_toggled = Signal(bool)
     show_in_taskbar_toggled = Signal(bool)
     confirm_launch_toggled = Signal(bool)
     confirm_web_toggled = Signal(bool)
@@ -2831,6 +2833,7 @@ class OptionsPanel(QWidget):
             "Background": "Choose background style or image.",
             "Toggle menu key": "Global hotkey to show or hide the main menu.",
             "Mini mode key": "Global hotkey to open the mini menu.",
+            "Disable keybinds": "Disable the global hotkeys and related shortcuts.",
             "Preview": "Live preview of the mini menu.",
             "Menu items": "Choose which items appear in the mini menu.",
             "Pinned apps": "Choose apps to pin in the mini menu.",
@@ -2862,27 +2865,15 @@ class OptionsPanel(QWidget):
                 self.add_row("Behavior", self.make_toggle_row("Collapse categories on minimize", self.settings.get("collapse_on_minimize", True), self.collapse_on_minimize_toggled))
                 self.add_row("Behavior", self.make_toggle_row("Remember last screen", self.settings.get("remember_last_screen", False), self.remember_last_screen_toggled))
                 self.add_row("Behavior", self.make_toggle_row("Keep menu visible after launch", self.settings.get("keep_visible_after_launch", True), self.keep_visible_toggled))
-                self.start_minimized_row = self.make_toggle_row("Start minimized to tray", self.settings.get("start_minimized", True), self.start_minimized_toggled)
+                self.start_minimized_row = self.make_toggle_row("Start minimized to tray", self.settings.get("start_minimized", False), self.start_minimized_toggled)
                 self.add_row("Behavior", self.start_minimized_row)
                 self.show_in_taskbar_row = self.make_toggle_row("Show in taskbar", self.settings.get("show_in_taskbar", False), self.show_in_taskbar_toggled)
                 self.add_row("Behavior", self.show_in_taskbar_row)
-                show_taskbar_init = self.settings.get("show_in_taskbar", False)
-                self.start_minimized_row._force_hidden = not show_taskbar_init
-                self.start_minimized_row.setVisible(show_taskbar_init)
-                self.start_minimized_row.setDisabled(not show_taskbar_init)
-                if isinstance(self.show_in_taskbar_row.control, ToggleSwitch):
-                    def _toggle_start_minimized():
-                        enabled = self.show_in_taskbar_row.control.isChecked()
-                        self.start_minimized_row._force_hidden = not enabled
-                        self.start_minimized_row.setVisible(enabled)
-                        self.start_minimized_row.setDisabled(not enabled)
-                        self.apply_category_filter(self.search_bar.input.text() if hasattr(self, "search_bar") else "")
-                    self.show_in_taskbar_row.control.toggled.connect(lambda _: _toggle_start_minimized())
-                    _toggle_start_minimized()
                 self.add_row("Behavior", self.make_toggle_row("Always on top", self.settings.get("always_on_top", False), self.always_on_top_toggled))
 
             elif category == "Search":
-                self.add_row("Search", self.make_toggle_row("Show search bar", self.settings.get("show_search_bar", False), self.show_search_toggled))
+                self.add_row("Search", self.make_toggle_row("Show search bar", self.settings.get("show_search_bar", True), self.show_search_toggled))
+                self.add_row("Search", self.make_toggle_row("Focus search bar on open", self.settings.get("focus_search_on_open", False), self.focus_search_toggled))
                 self.add_row("Search", self.make_toggle_row("Search in app descriptions", self.settings.get("search_descriptions", True), self.search_desc_toggled))
 
             elif category == "Security":
@@ -3001,6 +2992,7 @@ class OptionsPanel(QWidget):
                 ))
 
             elif category == "Shortcuts":
+                self.add_row("Shortcuts", self.make_toggle_row("Disable keybinds", self.settings.get("disable_keybinds", False), self.disable_keybinds_toggled, align_right=False))
                 self.add_row("Shortcuts", self.make_keybind_row("Toggle menu key", self.settings.get("menu_key", "Ctrl+R"), "menu_key", self.keybind_changed))
                 self.add_row("Shortcuts", self.make_keybind_row("Mini mode key", self.settings.get("mini_key", "Ctrl+E"), "mini_key", self.mini_keybind_changed))
 

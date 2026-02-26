@@ -1,6 +1,7 @@
 import json
 import re
 import urllib.request
+import urllib.error
 
 _GITHUB_API_BASE = "https://api.github.com"
 
@@ -99,18 +100,53 @@ def is_newer_version(current_version, latest_version):
     return compare_semver(latest_version, current_version) > 0
 
 
-def _request_json(url, timeout):
-    req = urllib.request.Request(
-        url,
-        headers={
-            "Accept": "application/vnd.github+json",
-            "User-Agent": "PortableX-Updater",
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        data = resp.read()
-    return json.loads(data.decode("utf-8"))
+def _request_json(url, timeout, token=None):
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "PortableX-Updater",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    token = (token or "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = resp.read()
+        return json.loads(data.decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        status = getattr(e, "code", None)
+        try:
+            body = e.read().decode("utf-8", errors="ignore")
+        except Exception:
+            body = ""
+
+        hint = ""
+        if status == 404:
+            hint = (
+                "Repo not found, or the token has no access. "
+                "GitHub may return 404 for private repos when the token/user lacks access."
+            )
+        elif status == 401:
+            hint = "Unauthorized. Your Updates/GitHubToken may be invalid or expired."
+        elif status == 403:
+            hint = "Forbidden. Token may lack repo access, or you hit a rate limit."
+
+        details = ""
+        try:
+            payload = json.loads(body) if body else {}
+            if isinstance(payload, dict) and payload.get("message"):
+                details = str(payload.get("message"))
+        except Exception:
+            details = ""
+
+        parts = [f"GitHub API error {status or ''}".strip()]
+        if details:
+            parts.append(details)
+        if hint:
+            parts.append(hint)
+        raise RuntimeError(" - ".join(parts)) from None
 
 
 def github_latest_release_url(repo):
@@ -120,11 +156,63 @@ def github_latest_release_url(repo):
     return f"{_GITHUB_API_BASE}/repos/{repo}/releases/latest"
 
 
-def get_latest_github_release(repo, timeout=6.0):
+def github_repo_url(repo):
+    repo = (repo or "").strip()
+    if not repo or "/" not in repo:
+        raise ValueError("Repo must be in the form 'owner/repo'.")
+    return f"{_GITHUB_API_BASE}/repos/{repo}"
+
+
+def verify_github_repo_access(repo, token, timeout=6.0):
+    """
+    Verifies that `token` can access the given repo (useful for private repos).
+    Raises RuntimeError on failure.
+    """
+    url = github_repo_url(repo)
+    payload = _request_json(url, timeout=timeout, token=token)
+    if not isinstance(payload, dict) or not str(payload.get("full_name") or "").strip():
+        raise RuntimeError("Unexpected response from GitHub.")
+    return True
+
+
+def verify_github_repo_metadata_only(repo, token, timeout=6.0):
+    """
+    Best-effort check that `token` can access repo metadata but does NOT have
+    broader repo read permissions (like Contents/Commits).
+
+    GitHub does not expose fine-grained token permissions directly via the API,
+    so we probe endpoints that typically require more than metadata and reject
+    the token if any succeed.
+    """
+    verify_github_repo_access(repo, token, timeout=timeout)
+
+    probes = [
+        # Typically requires Contents permission.
+        f"{_GITHUB_API_BASE}/repos/{repo}/contents/",
+        # Typically requires read access to commits / contents.
+        f"{_GITHUB_API_BASE}/repos/{repo}/commits?per_page=1",
+    ]
+
+    for url in probes:
+        try:
+            payload = _request_json(url, timeout=timeout, token=token)
+        except Exception:
+            # If the probe fails (403/404/etc), treat it as "no extra access".
+            continue
+        # Probe succeeded -> token can read more than metadata.
+        if payload is not None:
+            raise RuntimeError(
+                "Ownership token has extra permissions. Create a fine-grained token with repository access but only Metadata permission."
+            )
+
+    return True
+
+
+def get_latest_github_release(repo, timeout=6.0, token=None):
     repo = (repo or "").strip()
     url = github_latest_release_url(repo)
 
-    payload = _request_json(url, timeout=timeout)
+    payload = _request_json(url, timeout=timeout, token=token)
     if not isinstance(payload, dict):
         raise RuntimeError("Unexpected response from GitHub.")
 

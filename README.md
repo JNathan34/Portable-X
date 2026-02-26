@@ -33,8 +33,8 @@ This software is for your personal use only. You may not share, copy, redistribu
 All rights are reserved by the creator.
 
 ## About (In-App)
-- Software: Portable X v1.1.0
-- Version: 1.1.0
+- Software: Portable X v1.2.0
+- Version: 1.2.0
 - Author: Jacob Nathan
 
 ## Build / Packaging

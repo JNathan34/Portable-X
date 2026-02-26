@@ -12,7 +12,7 @@ exactly to avoid missing assets or broken runtime behavior.
 
 Current Version
 ---------------
-- Portable X version: 1.1.0
+- Portable X version: 1.2.0
 
 
 Prerequisites
@@ -40,6 +40,17 @@ These files/folders must exist in the project root:
 - wizard-small.png
 - PortableApps\ (full folder tree)
 - folder icons\ (documents.ico, downloads.ico, music.ico, pictures.ico, videos.ico)
+
+Optional private-update token file (kept out of settings.ini):
+- PortableApps\PortableX\Data\github_token.txt
+  If present at build time, the installer bundles it and the app will use it.
+  (Do not commit this file to git.)
+
+Optional ownership verification token file (kept out of settings.ini):
+- PortableApps\PortableX\Data\ownership_token.txt
+  If ownership verification is enabled in code, the app will refuse to run
+  without this token (or PORTABLEX_OWNERSHIP_TOKEN).
+  If present at build time, the installer bundles it.
 
 Browser installers:
 - Downloaded on demand by the installer (no local files required).
@@ -119,8 +130,8 @@ Verification Checklist (Mandatory)
    - {app}\PortableApps\PortableX\Installers
    - BravePortable is copied as a folder
 8) Version strings are correct:
-   - About > Software shows "Portable X v1.1.0" and "Version: 1.1.0"
-   - Notice title shows "Portable X v1.1.0 - Notice"
+   - About > Software shows "Portable X v1.2.0" and "Version: 1.2.0"
+   - Notice title shows "Portable X v1.2.0 - Notice"
 
 
 Known Warning Messages (Safe to Ignore)
