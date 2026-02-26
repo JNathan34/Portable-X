@@ -5282,15 +5282,20 @@ class LauncherWindow(QMainWindow):
         else:
             # Try to find in current widgets
             for item in self.app_widgets:
-                if item.exe_path == exe_path:
-                    current_cat = item.category
+                if not hasattr(item, "exe_path"):
+                    continue
+                if getattr(item, "exe_path", "") == exe_path:
+                    current_cat = getattr(item, "category", current_cat)
                     break
             
         index = self.CATEGORIES.index(current_cat) if current_cat in self.CATEGORIES else 0
         dialog = CategorySelectionDialog(self.CATEGORIES, current_cat, self)
         if dialog.exec() == QDialog.Accepted:
             new_cat = dialog.get_selected_category()
-            self.update_setting("Categories", key, new_cat)
+            if new_cat and new_cat != current_cat:
+                self.update_setting("Categories", key, new_cat)
+                # Rebuild list so the app moves to the new category immediately.
+                self.refresh_apps()
 
     def explore_app_dir(self, exe_path):
         if exe_path and os.path.exists(exe_path):
