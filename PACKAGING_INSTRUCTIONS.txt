@@ -12,7 +12,7 @@ exactly to avoid missing assets or broken runtime behavior.
 
 Current Version
 ---------------
-- Portable X version: 1.3.1
+- Portable X version: 1.3.2
 
 NOTE: If you update the version, bump it in:
 - app_info.py (DEFAULT_APP_VERSION)
@@ -133,8 +133,8 @@ Verification Checklist (Mandatory)
    - {app}\PortableApps\PortableX\Installers
    - BravePortable is copied as a folder
 8) Version strings are correct:
-   - About > Software shows "Portable X v1.3.1" and "Version: 1.3.1"
-   - Notice title shows "Portable X v1.3.1 - Notice"
+   - About > Software shows "Portable X v1.3.2" and "Version: 1.3.2"
+   - Notice title shows "Portable X v1.3.2 - Notice"
 
 
 Known Warning Messages (Safe to Ignore)

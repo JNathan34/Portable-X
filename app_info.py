@@ -5,7 +5,7 @@ APP_NAME = "Portable X"
 APP_AUTHOR = "Jacob Nathan"
 
 VERSION_FILE_NAME = "version.txt"
-DEFAULT_APP_VERSION = "1.3.1"
+DEFAULT_APP_VERSION = "1.3.2"
 
 # GitHub update source (optional).
 # You can override this at runtime via settings.ini:

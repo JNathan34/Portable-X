@@ -1,11 +1,127 @@
 import os
+import weakref
+from collections import deque
+
 from PySide6.QtCore import Qt, QPoint, QPropertyAnimation, QEasingCurve, QRect, Signal, QFileInfo, QTimer
 from PySide6.QtGui import QColor, QPainter, QFont, QPixmap, QCursor, QIcon
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame, QGraphicsDropShadowEffect, QMenu, QFileIconProvider
+from PySide6.QtWidgets import QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame, QGraphicsDropShadowEffect, QMenu, QFileIconProvider
 from config import *
 from ui_base import AnimatableWidget
 
 _ICON_CACHE = {}
+_ICON_LOAD_QUEUE = deque()
+_ICON_LOAD_TIMER = None
+
+
+def _ensure_icon_load_timer():
+    global _ICON_LOAD_TIMER
+    if _ICON_LOAD_TIMER is not None:
+        return _ICON_LOAD_TIMER
+    try:
+        parent = QApplication.instance()
+    except Exception:
+        parent = None
+    try:
+        timer = QTimer(parent)
+        timer.setSingleShot(True)
+        timer.timeout.connect(_process_icon_load_queue)
+        _ICON_LOAD_TIMER = timer
+        return _ICON_LOAD_TIMER
+    except Exception:
+        _ICON_LOAD_TIMER = None
+        return None
+
+
+def _queue_icon_load(widget):
+    """
+    Defers potentially-expensive icon extraction (especially from .exe files)
+    so building lots of widgets (e.g., first grid search) doesn't freeze the UI.
+    """
+    try:
+        if getattr(widget, "_icon_load_attempted", False):
+            return
+        path = str(getattr(widget, "_icon_load_path", "") or "")
+        fallback = str(getattr(widget, "_icon_load_fallback", "") or "")
+        raw_size = int(getattr(widget, "_icon_load_raw_size", 0) or 0)
+        target_size = int(getattr(widget, "_icon_load_target_size", 0) or 0)
+    except Exception:
+        return
+
+    if not raw_size or not target_size:
+        return
+    if not path and not fallback:
+        return
+
+    try:
+        widget._icon_load_attempted = True
+    except Exception:
+        return
+
+    try:
+        _ICON_LOAD_QUEUE.append(weakref.ref(widget))
+    except Exception:
+        return
+
+    timer = _ensure_icon_load_timer()
+    try:
+        if timer and not timer.isActive():
+            timer.start(0)
+    except Exception:
+        pass
+
+
+def _process_icon_load_queue():
+    # Process a single icon per tick to keep input responsive.
+    try:
+        wref = _ICON_LOAD_QUEUE.popleft()
+    except Exception:
+        return
+
+    widget = None
+    try:
+        widget = wref() if wref else None
+    except Exception:
+        widget = None
+
+    if widget is not None:
+        try:
+            if getattr(widget, "_icon_loaded", False):
+                widget = None
+        except Exception:
+            pass
+
+    if widget is not None:
+        try:
+            path = str(getattr(widget, "_icon_load_path", "") or "")
+            fallback = str(getattr(widget, "_icon_load_fallback", "") or "")
+            raw_size = int(getattr(widget, "_icon_load_raw_size", 0) or 0)
+            target_size = int(getattr(widget, "_icon_load_target_size", 0) or 0)
+        except Exception:
+            path = ""
+            fallback = ""
+            raw_size = 0
+            target_size = 0
+
+        pix = None
+        if raw_size and target_size and (path or fallback):
+            try:
+                pix = _load_icon_pixmap(path, raw_size, fallback_path=fallback)
+            except Exception:
+                pix = None
+
+        try:
+            if pix is not None and not pix.isNull():
+                widget._apply_loaded_icon(pix, target_size)
+            widget._icon_loaded = True
+        except Exception:
+            pass
+
+    timer = _ensure_icon_load_timer()
+    try:
+        if _ICON_LOAD_QUEUE and timer:
+            timer.start(0)
+    except Exception:
+        pass
 
 def _load_icon_pixmap(path, size, fallback_path=None):
     if not path and not fallback_path:
@@ -130,13 +246,14 @@ class AppListItem(AnimatableWidget):
         self.hover_timer.setInterval(1500)
         self.hover_timer.timeout.connect(self.show_tooltip)
 
-        # Load Icon
-        self.icon_pixmap = _load_icon_pixmap(icon_path, 32, fallback_path=self.exe_path)
-        
-        if self.icon_pixmap and not self.icon_pixmap.isNull():
-            self.icon_pixmap = self.icon_pixmap.scaled(
-                18, 18, Qt.KeepAspectRatio, Qt.SmoothTransformation
-            )
+        # Defer icon extraction to avoid freezing during bulk builds (search/grid).
+        self._icon_loaded = False
+        self._icon_load_attempted = False
+        self._icon_load_path = icon_path or ""
+        self._icon_load_fallback = self.exe_path or ""
+        self._icon_load_raw_size = 32
+        self._icon_load_target_size = 18
+        _queue_icon_load(self)
 
         self.setFixedHeight(32)
         self.setCursor(Qt.PointingHandCursor)
@@ -311,6 +428,16 @@ class AppListItem(AnimatableWidget):
             painter.setFont(QFont(FONT_FAMILY, 9, QFont.Bold))
             painter.drawText(icon_rect, Qt.AlignCenter, self.name[0])
 
+    def _apply_loaded_icon(self, pixmap, target_size):
+        try:
+            if pixmap is None or pixmap.isNull():
+                return
+            pix = pixmap.scaled(int(target_size), int(target_size), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            self.icon_pixmap = pix
+            self.update()
+        except Exception:
+            pass
+
 
 class AppGridItem(AnimatableWidget):
     """
@@ -338,16 +465,16 @@ class AppGridItem(AnimatableWidget):
         self.hover_timer.setInterval(1500)
         self.hover_timer.timeout.connect(self.show_tooltip)
 
-        # Load Icon
-        self.icon_pixmap = _load_icon_pixmap(icon_path, 48, fallback_path=self.exe_path)
-
         icon_size = max(24, min(40, int(tile_width * 0.35)))
-        if self.icon_pixmap and not self.icon_pixmap.isNull():
-            self.icon_pixmap = self.icon_pixmap.scaled(
-                icon_size, icon_size, Qt.KeepAspectRatio, Qt.SmoothTransformation
-            )
-        else:
-            self.icon_pixmap = self._make_fallback_icon(icon_size)
+        # Show a fast fallback first; load the real icon lazily to keep UI responsive.
+        self.icon_pixmap = self._make_fallback_icon(icon_size)
+        self._icon_loaded = False
+        self._icon_load_attempted = False
+        self._icon_load_path = icon_path or ""
+        self._icon_load_fallback = self.exe_path or ""
+        self._icon_load_raw_size = 48
+        self._icon_load_target_size = icon_size
+        _queue_icon_load(self)
 
         self.setFixedSize(tile_width, tile_height)
         self.setCursor(Qt.PointingHandCursor)
@@ -403,6 +530,18 @@ class AppGridItem(AnimatableWidget):
         painter.drawText(pix.rect(), Qt.AlignCenter, self.name[0])
         painter.end()
         return pix
+
+    def _apply_loaded_icon(self, pixmap, target_size):
+        try:
+            if pixmap is None or pixmap.isNull():
+                return
+            pix = pixmap.scaled(int(target_size), int(target_size), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            self.icon_pixmap = pix
+            if hasattr(self, "icon_label") and self.icon_label:
+                self.icon_label.setPixmap(pix)
+            self.update()
+        except Exception:
+            pass
 
     def contextMenuEvent(self, event):
         menu = QMenu(self)

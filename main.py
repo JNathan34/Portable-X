@@ -722,9 +722,6 @@ class LauncherWindow(QMainWindow):
                     return False
                 continue
 
-            if token_fp and _cache_valid(repo, token_fp):
-                return True
-
             dlg = None
             try:
                 dlg = QProgressDialog("Verifying ownership...", None, 0, 0, self)
@@ -2747,7 +2744,9 @@ class LauncherWindow(QMainWindow):
                 if build_token != self._build_token:
                     return
                 count = 0
-                while state["index"] < len(state["apps"]) and count < 32:
+                # Keep chunks small to avoid UI freezes (especially the first time
+                # a search triggers a full grid build and icons are cold-cached).
+                while state["index"] < len(state["apps"]) and count < 8:
                     app = state["apps"][state["index"]]
                     state["index"] += 1
                     font_size = None
@@ -2851,7 +2850,9 @@ class LauncherWindow(QMainWindow):
             if build_token != self._build_token:
                 return
             count = 0
-            while state["index"] < len(build_tasks) and count < 24:
+            # Smaller chunks keep scrolling/typing responsive while icons/widgets
+            # are being constructed.
+            while state["index"] < len(build_tasks) and count < 12:
                 task = build_tasks[state["index"]]
                 state["index"] += 1
                 kind = task[0]
@@ -5777,8 +5778,10 @@ class LauncherWindow(QMainWindow):
         self.update_setting("Hidden", key, "false" if is_hidden else "true")
 
     def toggle_show_hidden(self):
-        self.show_hidden = not self.show_hidden
-        self.refresh_apps()
+        enabled = not bool(self.show_hidden)
+        # Persist so later settings changes (e.g. changing categories) don't
+        # unexpectedly revert the hidden-app visibility state.
+        self.update_setting("Settings", "ShowHidden", "true" if enabled else "false")
 
     def request_rename(self, exe_path, current_name):
         new_name, ok = QInputDialog.getText(self, "Rename App", "New Name:", text=current_name)
@@ -6520,11 +6523,12 @@ if __name__ == "__main__":
                     _delete_token_file()
                     continue
                 sys.exit(1)
-            if token_fp and _cache_valid(repo, token_fp):
-                return
-
             dlg = None
             try:
+                try:
+                    print("Verifying ownership...")
+                except Exception:
+                    pass
                 dlg = QProgressDialog("Verifying ownership...", None, 0, 0, None)
                 dlg.setWindowTitle("Portable X")
                 dlg.setWindowModality(Qt.ApplicationModal)

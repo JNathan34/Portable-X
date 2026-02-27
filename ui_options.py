@@ -1524,12 +1524,33 @@ class AboutInfoWorker(QObject):
     def run(self):
         if self._abort:
             return
-        drive = os.path.splitdrive(self.base_dir)[0] or "C:"
-        root = drive + "\\"
-        label = self._get_volume_label(root)
-        drive_name = label if label else f"{drive}"
+        base_path = os.path.abspath(self.base_dir or ".")
+        root = ""
+        storage_name = ""
         try:
-            usage = shutil.disk_usage(root)
+            from PySide6.QtCore import QStorageInfo
+
+            storage = QStorageInfo(base_path)
+            if storage.isValid() and storage.isReady():
+                root = str(storage.rootPath() or "").replace("/", "\\")
+                storage_name = str(storage.name() or "").strip()
+        except Exception:
+            root = ""
+            storage_name = ""
+
+        usage_path = root or base_path
+        try:
+            if usage_path and not os.path.exists(usage_path):
+                usage_path = base_path
+        except Exception:
+            usage_path = base_path
+
+        drive = os.path.splitdrive(root or base_path)[0]
+        drive_root = (drive + "\\") if drive else ""
+        label = self._get_volume_label(root or drive_root) if (root or drive_root) else ""
+        drive_name = label or storage_name or (drive or "Drive")
+        try:
+            usage = shutil.disk_usage(usage_path)
             total_bytes = usage.total
             used_bytes = usage.used
         except Exception:
@@ -1562,7 +1583,7 @@ class AboutInfoWorker(QObject):
                 gpu_mem = smi_mem
 
         data = {
-            "drive_root": root,
+            "drive_root": root or drive_root or usage_path,
             "drive_name": drive_name,
             "total_bytes": total_bytes,
             "used_bytes": used_bytes,
@@ -2275,7 +2296,17 @@ class AboutPanel(QWidget):
         used_bytes = data.get("used_bytes", 0)
         self.storage_card.set_data(drive_name, total_bytes, used_bytes, data.get("drive_root", "C:\\"))
         drive_root = data.get("drive_root", "C:\\")
-        self.drive_letter = drive_root.strip("\\") or ""
+        drive_letter = ""
+        try:
+            drive = os.path.splitdrive(drive_root)[0]
+            if drive:
+                norm_root = os.path.normpath(drive_root).upper()
+                expected = os.path.normpath(drive + "\\").upper()
+                if norm_root == expected:
+                    drive_letter = drive
+        except Exception:
+            drive_letter = ""
+        self.drive_letter = drive_letter
 
         gpu_name = data.get("gpu_name", "Unknown")
         gpu_mem = data.get("gpu_memory")
