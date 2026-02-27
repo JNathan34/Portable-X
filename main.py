@@ -3368,6 +3368,15 @@ class LauncherWindow(QMainWindow):
         os.makedirs(target, exist_ok=True)
         return target
 
+    def _get_update_download_dir(self):
+        try:
+            base = get_data_dir()
+        except Exception:
+            base = get_base_dir()
+        target = os.path.join(base, "_tmp", "updates")
+        os.makedirs(target, exist_ok=True)
+        return target
+
     def _download_browser_installer(self, choice, url):
         filename = os.path.basename(urllib.parse.urlparse(url).path) or f"{choice}.exe"
         dest_path = os.path.join(self._get_download_dir(), filename)
@@ -3382,7 +3391,7 @@ class LauncherWindow(QMainWindow):
             return ""
         return dest_path
 
-    def _download_file(self, url, dest_path, title, label):
+    def _download_file(self, url, dest_path, title, label, headers=None, fail_text="Failed to download file."):
         dlg = QProgressDialog(label, "Cancel", 0, 100, self)
         dlg.setWindowTitle(title)
         dlg.setWindowModality(Qt.ApplicationModal)
@@ -3392,7 +3401,16 @@ class LauncherWindow(QMainWindow):
         dlg.show()
 
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "PortableX"})
+            req_headers = {"User-Agent": "PortableX"}
+            if headers:
+                try:
+                    for k, v in dict(headers).items():
+                        if v is None:
+                            continue
+                        req_headers[str(k)] = str(v)
+                except Exception:
+                    pass
+            req = urllib.request.Request(url, headers=req_headers)
             with urllib.request.urlopen(req, timeout=30) as resp:
                 total = resp.headers.get("Content-Length")
                 try:
@@ -3435,7 +3453,7 @@ class LauncherWindow(QMainWindow):
             msg = QMessageBox(self)
             msg.setIcon(QMessageBox.Warning)
             msg.setWindowTitle("Download Failed")
-            msg.setText("Failed to download browser installer.")
+            msg.setText(fail_text or "Failed to download file.")
             msg.setInformativeText(str(e))
             msg.setStandardButtons(QMessageBox.Ok)
             msg.exec()
@@ -3895,22 +3913,225 @@ class LauncherWindow(QMainWindow):
                 pass
             self._update_progress_dialog = None
 
-    def _show_update_available_dialog(self, current_version, latest_version, url, allow_never=False):
+    def _schedule_installer_after_exit(self, installer_path, installer_args, log_path="", base_dir=""):
+        updates_dir = self._get_update_download_dir()
+        script_path = os.path.join(updates_dir, "run_update.cmd")
+
+        installer_path = os.path.abspath(installer_path or "")
+        base_dir = os.path.abspath(base_dir or get_base_dir())
+        args_str = " ".join([str(a) for a in (installer_args or []) if str(a).strip()])
+        log_hint = f"\n\nLog: {log_path}" if log_path else ""
+
+        script = (
+            "@echo off\r\n"
+            "setlocal\r\n"
+            f"set \"BASEDIR={base_dir}\"\r\n"
+            f"set \"INSTALLER={installer_path}\"\r\n"
+            "set PID=%1\r\n"
+            ":wait\r\n"
+            "tasklist /FI \"PID eq %PID%\" | find \"%PID%\" >nul\r\n"
+            "if %errorlevel%==0 (\r\n"
+            "  timeout /t 1 /nobreak >nul\r\n"
+            "  goto wait\r\n"
+            ")\r\n"
+            f"start \"\" /wait \"%INSTALLER%\" {args_str}\r\n"
+            "set EXITCODE=%ERRORLEVEL%\r\n"
+            "\r\n"
+            "rem Cleanup downloaded installer\r\n"
+            "if exist \"%INSTALLER%\" del /f /q \"%INSTALLER%\" >nul 2>nul\r\n"
+            "\r\n"
+            "rem Cleanup old upgrade test folders (best-effort)\r\n"
+            "for /d %%D in (\"%BASEDIR%\\_tmp_upgrade*\") do (\r\n"
+            "  if exist \"%%D\\PortableApps\\PortableX\" (\r\n"
+            "    rd /s /q \"%%D\" >nul 2>nul\r\n"
+            "  )\r\n"
+            ")\r\n"
+            "\r\n"
+            "rem Self-delete this script\r\n"
+            "start \"\" cmd /c del /f /q \"%~f0\" >nul 2>nul\r\n"
+            "exit /b %EXITCODE%\r\n"
+        )
+
+        with open(script_path, "w", encoding="utf-8", newline="") as f:
+            f.write(script)
+
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            subprocess.Popen(
+                ["cmd.exe", "/c", script_path, str(os.getpid())],
+                cwd=updates_dir,
+                creationflags=creationflags,
+            )
+        except Exception as e:
+            raise RuntimeError(f"Failed to start update installer.\n\n{e}{log_hint}") from None
+
+    def _download_and_install_update(self, info, token, silent=False):
+        info = info or {}
+        repo = str(info.get("repo") or "").strip()
+        latest_version = str(info.get("version") or "").strip()
+        asset = info.get("preferred_asset") or {}
+        asset_name = str(asset.get("name") or "").strip()
+        asset_url = str(asset.get("api_url") or "").strip()
+        expected_size = int(asset.get("size") or 0) if str(asset.get("size") or "").strip() else 0
+
+        if not asset_url:
+            raise RuntimeError(
+                "No downloadable update asset was found on the latest GitHub release.\n\n"
+                "Upload the installer EXE as a Release asset (recommended name: 'Portable X Installer.exe'), then try again."
+            )
+
+        if not asset_name:
+            asset_name = "PortableX_Update.exe"
+
+        updates_dir = self._get_update_download_dir()
+        dest_path = os.path.join(updates_dir, asset_name)
+        try:
+            if os.path.exists(dest_path):
+                os.remove(dest_path)
+        except Exception:
+            pass
+
+        headers = {
+            "Accept": "application/octet-stream",
+        }
+        token = (token or "").strip()
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+
+        title = "Downloading Update"
+        label = f"Downloading {asset_name}..."
+        ok = self._download_file(
+            asset_url,
+            dest_path,
+            title,
+            label,
+            headers=headers,
+            fail_text="Failed to download update.",
+        )
+        if not ok:
+            return False
+
+        try:
+            if expected_size and os.path.exists(dest_path):
+                actual = os.path.getsize(dest_path)
+                if actual and actual != expected_size:
+                    raise RuntimeError(
+                        f"Downloaded file size mismatch.\nExpected: {expected_size} bytes\nGot: {actual} bytes"
+                    )
+        except Exception as e:
+            try:
+                if os.path.exists(dest_path):
+                    os.remove(dest_path)
+            except Exception:
+                pass
+            raise
+
+        base_dir = get_base_dir()
+        log_path = os.path.join(
+            updates_dir,
+            f"install_{(latest_version or 'latest').replace(':', '_').replace('/', '_')}.log",
+        )
+
+        installer_args = [f'/DIR="{base_dir}"', f'/LOG="{log_path}"']
+        if silent:
+            installer_args = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"] + installer_args
+
+        self._schedule_installer_after_exit(dest_path, installer_args, log_path=log_path, base_dir=base_dir)
+
+        # Best-effort save some metadata for troubleshooting.
+        try:
+            if latest_version:
+                self._write_settings_value_quiet("Updates", "LatestVersion", latest_version)
+            if repo:
+                self._write_settings_value_quiet("Updates", "LatestRepo", repo)
+            if asset_name:
+                self._write_settings_value_quiet("Updates", "LatestAsset", asset_name)
+            self._write_settings_value_quiet("Updates", "LastInstallLog", log_path)
+        except Exception:
+            pass
+
+        QMessageBox.information(
+            self,
+            "Updates",
+            "The update installer is starting now. Portable X will close.\n\n"
+            "If anything goes wrong, check the install log in:\n"
+            f"{log_path}",
+        )
+        self.quit_app()
+        return True
+
+    def _show_update_available_dialog(self, current_version, info, token, allow_never=False):
+        info = info or {}
+        latest_version = str(info.get("version") or "").strip()
+        url = str(info.get("html_url") or "").strip()
+        published_at = str(info.get("published_at") or "").strip()
+        body = str(info.get("body") or "").strip()
+        preferred_asset = info.get("preferred_asset") or {}
+        asset_name = str(preferred_asset.get("name") or "").strip()
+        has_asset = bool(str(preferred_asset.get("api_url") or "").strip())
+
         msg = QMessageBox(self)
         msg.setIcon(QMessageBox.Information)
         msg.setWindowTitle("Update Available")
         msg.setText("A new version of Portable X is available")
-        msg.setInformativeText(f"Installed: v{current_version}\nLatest: v{latest_version}")
-        download_btn = msg.addButton("Download Update", QMessageBox.ActionRole)
+
+        info_lines = [f"Installed: v{current_version}", f"Latest: v{latest_version}"]
+        if published_at:
+            info_lines.append(f"Published: {published_at}")
+        if asset_name:
+            info_lines.append(f"Installer: {asset_name}")
+        if body:
+            preview = ""
+            try:
+                for ln in str(body).replace("\r", "\n").split("\n"):
+                    ln = ln.strip()
+                    if ln:
+                        preview = ln
+                        break
+            except Exception:
+                preview = ""
+            if preview:
+                if len(preview) > 140:
+                    preview = preview[:140].rstrip() + "..."
+                info_lines.append(f"Notes: {preview}")
+        msg.setInformativeText("\n".join(info_lines))
+
+        if body:
+            msg.setDetailedText(body)
+        else:
+            msg.setDetailedText("No release notes were provided for this update.")
+
+        install_btn = None
+        silent_btn = None
+        if has_asset:
+            install_btn = msg.addButton("Install Update", QMessageBox.ActionRole)
+            silent_btn = msg.addButton("Silent Install", QMessageBox.ActionRole)
+            msg.setDefaultButton(install_btn)
+        else:
+            # Fallback for public repos or misconfigured releases.
+            open_btn = msg.addButton("Open Release Page", QMessageBox.ActionRole)
+            msg.setDefaultButton(open_btn)
+
         msg.addButton("Later", QMessageBox.RejectRole)
         never_btn = None
         if allow_never:
             never_btn = msg.addButton("Never", QMessageBox.DestructiveRole)
-        msg.setDefaultButton(download_btn)
+
         msg.exec()
         clicked = msg.clickedButton()
-        if clicked == download_btn:
-            if self._confirm_web_action():
+
+        if has_asset and install_btn and clicked == install_btn:
+            try:
+                self._download_and_install_update(info, token, silent=False)
+            except Exception as e:
+                QMessageBox.warning(self, "Update Install Failed", str(e))
+        elif has_asset and silent_btn and clicked == silent_btn:
+            try:
+                self._download_and_install_update(info, token, silent=True)
+            except Exception as e:
+                QMessageBox.warning(self, "Update Install Failed", str(e))
+        elif not has_asset and clicked and str(clicked.text() or "").lower().startswith("open"):
+            if url and self._confirm_web_action():
                 self.open_url(url)
         elif allow_never and never_btn and clicked == never_btn:
             self.set_updates_auto_check(False)
@@ -3928,11 +4149,24 @@ class LauncherWindow(QMainWindow):
             html_url = str(info.get("html_url") or "").strip()
             repo = str(info.get("repo") or "").strip() or self._updates_repo()
             current_version = (get_app_version() or "").strip()
+            body = str(info.get("body") or "").strip()
+            preferred_asset = info.get("preferred_asset") or {}
 
             if latest_version:
                 self._write_settings_value_quiet("Updates", "LatestVersion", latest_version)
             if html_url:
                 self._write_settings_value_quiet("Updates", "LatestUrl", html_url)
+            if body:
+                preview = " ".join([ln.strip() for ln in str(body).replace("\r", "\n").split("\n") if ln.strip()][:3])
+                if len(preview) > 500:
+                    preview = preview[:500].rstrip() + "..."
+                if preview:
+                    self._write_settings_value_quiet("Updates", "LatestNotesPreview", preview)
+            try:
+                if preferred_asset and preferred_asset.get("name"):
+                    self._write_settings_value_quiet("Updates", "LatestAsset", str(preferred_asset.get("name")))
+            except Exception:
+                pass
 
             if not latest_version:
                 if manual:
@@ -3959,14 +4193,11 @@ class LauncherWindow(QMainWindow):
                     html_url = f"https://github.com/{repo}/releases/latest"
                 self._pending_update_url = html_url
                 self._pending_update_version = latest_version
+                self._pending_update_info = info or {}
 
                 if manual or prompt_on_update:
-                    self._show_update_available_dialog(
-                        current_version,
-                        latest_version,
-                        html_url,
-                        allow_never=allow_never,
-                    )
+                    token = self._updates_github_token()
+                    self._show_update_available_dialog(current_version, info, token, allow_never=allow_never)
                 else:
                     try:
                         if hasattr(self, "tray_icon") and self.tray_icon:
@@ -4024,10 +4255,18 @@ class LauncherWindow(QMainWindow):
             self._update_check_allow_never = False
 
     def _on_tray_message_clicked(self):
+        info = getattr(self, "_pending_update_info", None) or {}
+        if isinstance(info, dict) and str(info.get("version") or "").strip():
+            try:
+                token = self._updates_github_token()
+                current_version = (get_app_version() or "").strip()
+                self._show_update_available_dialog(current_version, info, token, allow_never=True)
+                return
+            except Exception:
+                pass
+
         url = getattr(self, "_pending_update_url", "") or ""
-        if not url:
-            return
-        if self._confirm_web_action():
+        if url and self._confirm_web_action():
             self.open_url(url)
 
     def maybe_show_notice(self):

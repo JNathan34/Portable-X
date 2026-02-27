@@ -220,6 +220,51 @@ def get_latest_github_release(repo, timeout=6.0, token=None):
     name = str(payload.get("name") or "").strip()
     html_url = str(payload.get("html_url") or "").strip()
     published_at = str(payload.get("published_at") or "").strip()
+    body = str(payload.get("body") or "").strip()
+
+    assets = payload.get("assets") if isinstance(payload.get("assets"), list) else []
+    normalized_assets = []
+    for asset in assets or []:
+        if not isinstance(asset, dict):
+            continue
+        try:
+            size = int(asset.get("size") or 0)
+        except Exception:
+            size = 0
+        normalized_assets.append(
+            {
+                "id": asset.get("id"),
+                "name": str(asset.get("name") or "").strip(),
+                "size": size,
+                "content_type": str(asset.get("content_type") or "").strip(),
+                # GitHub API URL for this asset. With `Accept: application/octet-stream` it redirects to the binary.
+                "api_url": str(asset.get("url") or "").strip(),
+                "browser_download_url": str(asset.get("browser_download_url") or "").strip(),
+                "updated_at": str(asset.get("updated_at") or "").strip(),
+            }
+        )
+
+    def _asset_score(asset_dict):
+        n = (asset_dict.get("name") or "").lower()
+        score = 0
+        if n.endswith(".exe"):
+            score += 100
+        if n.endswith(".zip"):
+            score += 40
+        if "installer" in n or "setup" in n:
+            score += 80
+        if "portable x" in n or "portablex" in n:
+            score += 60
+        return score
+
+    preferred_asset = None
+    if normalized_assets:
+        # Highest score wins; tie-breaker: larger size.
+        preferred_asset = sorted(
+            normalized_assets,
+            key=lambda a: (_asset_score(a), int(a.get("size") or 0)),
+            reverse=True,
+        )[0]
 
     tag_candidate = extract_version(tag) or normalize_version(tag)
     name_candidate = extract_version(name) or normalize_version(name)
@@ -235,6 +280,7 @@ def get_latest_github_release(repo, timeout=6.0, token=None):
     return {
         "repo": repo,
         "api_url": url,
+        "release_id": payload.get("id"),
         "version": version,
         "tag_version_candidate": tag_candidate,
         "name_version_candidate": name_candidate,
@@ -242,4 +288,7 @@ def get_latest_github_release(repo, timeout=6.0, token=None):
         "name": name,
         "html_url": html_url,
         "published_at": published_at,
+        "body": body,
+        "assets": normalized_assets,
+        "preferred_asset": preferred_asset or {},
     }

@@ -1,6 +1,6 @@
 ; PortableX installer
 #define MyAppName "PortableX"
-#define MyAppVersion "1.3.0"
+#define MyAppVersion "1.3.1"
 #define MyAppPublisher "PortableX"
 #define MyAppExeName "PortableX.exe"
 
