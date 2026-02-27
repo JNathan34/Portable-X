@@ -15,6 +15,10 @@ import getpass
 import platform
 import stat
 import json
+try:
+    import winreg  # type: ignore
+except Exception:
+    winreg = None
 import update_checker
 import fix_settings
 from app_info import (
@@ -45,7 +49,7 @@ from PySide6.QtWidgets import (
     QGraphicsBlurEffect, QGraphicsOpacityEffect, QSizePolicy, QStackedLayout, QPushButton, QFileIconProvider,
     QFileDialog, QMenu, QInputDialog, QDialog, QComboBox, QDialogButtonBox, QProgressBar, QProgressDialog, QCheckBox,
     QListWidget, QListWidgetItem, QTreeWidget, QTreeWidgetItem, QToolButton, QHeaderView,
-    QSystemTrayIcon, QStyle, QMessageBox
+    QToolTip, QSystemTrayIcon, QStyle, QMessageBox
 )
 from config import *
 from ui_base import GlassPanel
@@ -320,6 +324,7 @@ class LauncherWindow(QMainWindow):
         self._refresh_category_list()
 
         # Window Setup
+        self.tray_tooltip_name = self.settings.get("tray_tooltip_name", "")
         self.show_in_taskbar = self.settings.get("show_in_taskbar", False)
         self.confirm_launch = self.settings.get("confirm_launch", False)
         self.confirm_web = self.settings.get("confirm_web", False)
@@ -415,6 +420,16 @@ class LauncherWindow(QMainWindow):
         if self.text_color:
             apply_text_color(self.text_color)
 
+        # System theme watcher (when Theme = System)
+        self._system_theme_watch_timer = QTimer(self)
+        self._system_theme_watch_timer.setInterval(1500)
+        self._system_theme_watch_timer.timeout.connect(self._check_system_theme_changed)
+        self._system_theme_debounce_timer = QTimer(self)
+        self._system_theme_debounce_timer.setSingleShot(True)
+        self._system_theme_debounce_timer.setInterval(160)
+        self._system_theme_debounce_timer.timeout.connect(self._check_system_theme_changed)
+        self._set_system_theme_watching(self.theme_mode == "system")
+
         # Apply window flags
         self.apply_always_on_top(self.always_on_top, initial=True)
 
@@ -495,10 +510,15 @@ class LauncherWindow(QMainWindow):
 
         self._tray_menu_open = False
         self._suppress_auto_hide = False
+        self._auto_hide_timer = QTimer(self)
+        self._auto_hide_timer.setSingleShot(True)
+        self._auto_hide_timer.setInterval(80)
+        self._auto_hide_timer.timeout.connect(self._auto_hide_if_needed)
         self._app_locked = False
         self._force_notice = "--show-notice" in sys.argv or "--force-notice" in sys.argv
         self._notice_shown = False
         self._temp_topmost = False
+        self._quitting = False
 
         self._update_check_in_progress = False
         self._update_progress_dialog = None
@@ -814,6 +834,16 @@ class LauncherWindow(QMainWindow):
             self.raise_()
 
     def get_system_theme_mode(self):
+        if os.name == "nt" and winreg is not None:
+            try:
+                with winreg.OpenKey(
+                    winreg.HKEY_CURRENT_USER,
+                    r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                ) as key:
+                    value, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
+                return "light" if int(value) else "dark"
+            except Exception:
+                pass
         palette = QApplication.palette()
         window_color = palette.color(QPalette.Window)
         return "dark" if window_color.lightness() < 128 else "light"
@@ -823,9 +853,126 @@ class LauncherWindow(QMainWindow):
         apply_theme(effective)
         self.theme_mode = mode
         self.effective_theme = effective
+        self._set_system_theme_watching(mode == "system")
+        self._apply_global_tooltip_style()
         self.update_tray_icons()
         self.rebuild_tray_menu()
         self.update()
+
+    def _apply_global_tooltip_style(self):
+        try:
+            effective = (getattr(self, "effective_theme", "") or "").strip().lower() or "dark"
+            if effective == "dark":
+                tip_bg = "#1b1f26"
+                tip_fg = "#ffffff"
+                tip_border = "rgba(255, 255, 255, 0.18)"
+            else:
+                tip_bg = "#FDFDFD"
+                tip_fg = "#101318"
+                tip_border = "rgba(0, 0, 0, 0.22)"
+
+            tip_text = tip_fg
+            QToolTip.setStyleSheet(f"""
+                QToolTip {{
+                    background-color: {tip_bg};
+                    color: {tip_text};
+                    border: 1px solid {tip_border};
+                    padding: 6px 8px;
+                }}
+            """)
+
+            pal = QPalette()
+            pal.setColor(QPalette.ToolTipBase, QColor(tip_bg))
+            pal.setColor(QPalette.ToolTipText, QColor(tip_text))
+            pal.setColor(QPalette.Window, QColor(tip_bg))
+            pal.setColor(QPalette.WindowText, QColor(tip_text))
+            pal.setColor(QPalette.Text, QColor(tip_text))
+            QToolTip.setPalette(pal)
+            QToolTip.setFont(QFont(FONT_FAMILY, 11))
+        except Exception:
+            pass
+
+    def _set_system_theme_watching(self, enabled):
+        timer = getattr(self, "_system_theme_watch_timer", None)
+        if not timer:
+            return
+        try:
+            if enabled:
+                if not timer.isActive():
+                    timer.start()
+            else:
+                timer.stop()
+        except Exception:
+            pass
+
+    def _schedule_system_theme_check(self):
+        if getattr(self, "theme_mode", "") != "system":
+            return
+        timer = getattr(self, "_system_theme_debounce_timer", None)
+        if not timer:
+            QTimer.singleShot(0, self._check_system_theme_changed)
+            return
+        try:
+            timer.start()
+        except Exception:
+            pass
+
+    def _check_system_theme_changed(self):
+        if getattr(self, "theme_mode", "") != "system":
+            return
+        try:
+            new_effective = self.get_system_theme_mode()
+        except Exception:
+            return
+        if str(new_effective) == str(getattr(self, "effective_theme", "")):
+            return
+        self._apply_system_theme_change()
+
+    def _apply_system_theme_change(self):
+        if getattr(self, "theme_mode", "") != "system":
+            return
+
+        was_in_settings = False
+        try:
+            if hasattr(self, "main_stack") and self.main_stack:
+                was_in_settings = self.main_stack.currentIndex() == 1
+        except Exception:
+            was_in_settings = False
+
+        self.apply_theme_mode("system")
+        if self.accent_color:
+            apply_accent_color(self.accent_color)
+        if self.text_color == "__rainbow__":
+            self._start_rainbow()
+        else:
+            self._stop_rainbow()
+            if self.text_color:
+                apply_text_color(self.text_color)
+
+        self.rebuild_main_view()
+
+        apps = []
+        try:
+            apps = list(getattr(self, "_last_scanned_apps", []) or [])
+        except Exception:
+            apps = []
+        if not apps:
+            try:
+                cached = self._load_apps_cache()
+                if cached:
+                    apps = cached
+            except Exception:
+                pass
+        try:
+            self._refresh_apps_from_scan(apps or [])
+        except Exception:
+            pass
+
+        if was_in_settings:
+            try:
+                self.show_options_menu()
+            except Exception:
+                pass
 
     def rebuild_main_view(self):
         while self.main_stack.count():
@@ -1222,6 +1369,56 @@ class LauncherWindow(QMainWindow):
         
         self.main_stack.addWidget(middle_frame)
 
+    def _get_drive_volume_label(self):
+        try:
+            base_dir = os.path.abspath(get_base_dir())
+            drive, _ = os.path.splitdrive(base_dir)
+            drive_root = (drive or "").strip()
+            if not drive_root:
+                return ""
+            if not drive_root.endswith("\\"):
+                drive_root += "\\"
+
+            volume_name_buf = ctypes.create_unicode_buffer(261)
+            fs_name_buf = ctypes.create_unicode_buffer(261)
+            serial_number = wintypes.DWORD()
+            max_component_len = wintypes.DWORD()
+            fs_flags = wintypes.DWORD()
+
+            ok = ctypes.windll.kernel32.GetVolumeInformationW(
+                wintypes.LPCWSTR(drive_root),
+                volume_name_buf,
+                len(volume_name_buf),
+                ctypes.byref(serial_number),
+                ctypes.byref(max_component_len),
+                ctypes.byref(fs_flags),
+                fs_name_buf,
+                len(fs_name_buf),
+            )
+            if not ok:
+                return drive.rstrip("\\")
+            label = (volume_name_buf.value or "").strip()
+            return label or drive.rstrip("\\")
+        except Exception:
+            return ""
+
+    def _tray_tooltip_text(self):
+        custom = str(getattr(self, "tray_tooltip_name", "") or "").strip()
+        if custom:
+            return custom
+        label = str(self._get_drive_volume_label() or "").strip()
+        if label:
+            return label
+        return "Portable X"
+
+    def _update_tray_tooltip(self):
+        if not hasattr(self, "tray_icon") or not self.tray_icon:
+            return
+        try:
+            self.tray_icon.setToolTip(self._tray_tooltip_text())
+        except Exception:
+            pass
+
     def setup_system_tray(self):
         self.tray_icon = QSystemTrayIcon(self)
         
@@ -1233,7 +1430,7 @@ class LauncherWindow(QMainWindow):
         else:
             self.tray_icon.setIcon(self.style().standardIcon(QStyle.SP_ComputerIcon))
             
-        self.tray_icon.setToolTip("Portable Apps Launcher")
+        self._update_tray_tooltip()
         
         self.rebuild_tray_menu()
         self.tray_icon.activated.connect(self.on_tray_activated)
@@ -1637,7 +1834,10 @@ class LauncherWindow(QMainWindow):
         self._tray_menu_open = True
         self._suppress_auto_hide = True
         if self.isVisible():
-            self.hide()
+            if getattr(self, "show_in_taskbar", False):
+                self._minimize_to_taskbar()
+            else:
+                self.hide()
             QTimer.singleShot(50, self._open_tray_menu_at_cursor)
             return
         self._open_tray_menu_at_cursor()
@@ -1667,6 +1867,35 @@ class LauncherWindow(QMainWindow):
             menu.close()
         self._tray_menu_open = False
 
+    def _minimize_to_taskbar(self):
+        if self.isMinimized():
+            return
+        try:
+            self._last_visible_rect = QRect(self.geometry())
+        except Exception:
+            pass
+        try:
+            if not self.isVisible():
+                self.show()
+            self.showMinimized()
+        except Exception:
+            try:
+                self.setWindowState(self.windowState() | Qt.WindowMinimized)
+            except Exception:
+                pass
+
+    def _restore_from_taskbar(self):
+        try:
+            self.show()
+            self.showNormal()
+            if getattr(self, "_last_visible_rect", None):
+                self.setGeometry(self._last_visible_rect)
+            self.activateWindow()
+            self.raise_()
+            QTimer.singleShot(0, self._maybe_focus_main_search)
+        except Exception:
+            pass
+
     def toggle_app_visibility(self):
         # Prevent rapid toggles from breaking animations
         if self._is_hiding or self._is_showing:
@@ -1678,7 +1907,10 @@ class LauncherWindow(QMainWindow):
                 self._mini_menu_instance.close()
             except Exception:
                 pass
-        if self.isVisible():
+        if getattr(self, "show_in_taskbar", False) and self.isMinimized():
+            self._restore_from_taskbar()
+            return
+        if self.isVisible() and not self.isMinimized():
             # If visible but not focused, bring it forward instead of hiding
             if not self.isActiveWindow():
                 self.activateWindow()
@@ -1688,7 +1920,10 @@ class LauncherWindow(QMainWindow):
             self._maybe_reset_home_state()
             if self.collapse_on_minimize:
                 self.collapse_all_categories()
-            self.animate_hide()
+            if getattr(self, "show_in_taskbar", False):
+                self._minimize_to_taskbar()
+            else:
+                self.animate_hide()
         else:
             self._maybe_reset_home_state()
             self.animate_show()
@@ -1707,7 +1942,10 @@ class LauncherWindow(QMainWindow):
                 ok, remember = self._prompt_password_with_trust("Unlock", "Enter password to open the app:")
                 if not ok:
                     try:
-                        self.hide()
+                        if getattr(self, "show_in_taskbar", False):
+                            self._minimize_to_taskbar()
+                        else:
+                            self.hide()
                     except Exception:
                         pass
                     self._is_showing = False
@@ -1874,7 +2112,12 @@ class LauncherWindow(QMainWindow):
 
 
     def quit_app(self):
-        self.tray_icon.hide()
+        self._quitting = True
+        try:
+            if hasattr(self, "tray_icon") and self.tray_icon:
+                self.tray_icon.hide()
+        except Exception:
+            pass
         QApplication.quit()
 
     def restart_app(self):
@@ -2218,6 +2461,7 @@ class LauncherWindow(QMainWindow):
             "show_search_bar": config.getboolean("Settings", "ShowSearchBar", fallback=True),
             "focus_search_on_open": config.getboolean("Settings", "FocusSearchOnOpen", fallback=False),
             "show_in_taskbar": config.getboolean("Settings", "ShowInTaskbar", fallback=False),
+            "tray_tooltip_name": (config.get("Settings", "TrayTooltipName", fallback="") or "").strip(),
             "confirm_launch": config.getboolean("Settings", "ConfirmLaunch", fallback=False),
             "confirm_web": config.getboolean("Settings", "ConfirmWeb", fallback=False),
             "confirm_exit": config.getboolean("Settings", "ConfirmExit", fallback=True),
@@ -2794,6 +3038,7 @@ class LauncherWindow(QMainWindow):
         self.settings["show_search_bar"] = self.show_search_bar
         self.settings["focus_search_on_open"] = self.focus_search_on_open
         self.settings["show_in_taskbar"] = self.show_in_taskbar
+        self.settings["tray_tooltip_name"] = self.tray_tooltip_name
         self.settings["confirm_launch"] = self.confirm_launch
         self.settings["confirm_web"] = self.confirm_web
         self.settings["confirm_exit"] = self.confirm_exit
@@ -2865,6 +3110,7 @@ class LauncherWindow(QMainWindow):
         self.options_panel.show_search_toggled.connect(self.set_show_search_bar)
         self.options_panel.focus_search_toggled.connect(lambda v: self.update_setting("Settings", "FocusSearchOnOpen", v))
         self.options_panel.show_in_taskbar_toggled.connect(self.set_show_in_taskbar)
+        self.options_panel.tray_tooltip_name_changed.connect(self.set_tray_tooltip_name)
         self.options_panel.confirm_launch_toggled.connect(self.set_confirm_launch)
         self.options_panel.confirm_web_toggled.connect(self.set_confirm_web)
         self.options_panel.confirm_exit_toggled.connect(self.set_confirm_exit)
@@ -3820,6 +4066,9 @@ class LauncherWindow(QMainWindow):
                 self.show()
 
     def show_notice_dialog(self, mark_seen=False, force_topmost=False):
+        was_visible = bool(self.isVisible() and not self.isMinimized())
+        prev_suppress = bool(getattr(self, "_suppress_auto_hide", False))
+        self._suppress_auto_hide = True
         dialog = QDialog(self)
         dialog.setWindowTitle(NOTICE_TITLE)
         flags = dialog.windowFlags() & ~Qt.WindowContextHelpButtonHint
@@ -3876,7 +4125,25 @@ class LauncherWindow(QMainWindow):
         layout.addWidget(buttons)
 
         dialog.setMinimumWidth(520)
-        dialog.exec()
+        try:
+            dialog.exec()
+        finally:
+            def _restore_focus():
+                try:
+                    self._suppress_auto_hide = prev_suppress
+                except Exception:
+                    pass
+                if not was_visible:
+                    return
+                try:
+                    if self.isMinimized():
+                        self.showNormal()
+                    self.show()
+                    self.raise_()
+                    self.activateWindow()
+                except Exception:
+                    pass
+            QTimer.singleShot(60, _restore_focus)
 
         if mark_seen:
             self.update_setting("Settings", "NoticeAccepted", "true")
@@ -4347,6 +4614,11 @@ class LauncherWindow(QMainWindow):
         self.update_setting("Settings", "ShowInTaskbar", "true" if enabled else "false")
         self.restart_app()
 
+    def set_tray_tooltip_name(self, value):
+        self.tray_tooltip_name = (value or "").strip()
+        self.update_setting("Settings", "TrayTooltipName", self.tray_tooltip_name or None)
+        self._update_tray_tooltip()
+
     def set_confirm_launch(self, enabled):
         self.confirm_launch = enabled
         self.update_setting("Settings", "ConfirmLaunch", "true" if enabled else "false")
@@ -4625,6 +4897,7 @@ class LauncherWindow(QMainWindow):
             self._stop_rainbow()
             if self.text_color:
                 apply_text_color(self.text_color)
+        self._apply_global_tooltip_style()
         self.rebuild_main_view()
         self.show_options_menu()
 
@@ -4999,6 +5272,7 @@ class LauncherWindow(QMainWindow):
         self.show_search_bar = self.settings["show_search_bar"]
         self.focus_search_on_open = self.settings.get("focus_search_on_open", False)
         self.show_in_taskbar = self.settings.get("show_in_taskbar", False)
+        self.tray_tooltip_name = self.settings.get("tray_tooltip_name", "")
         self.confirm_launch = self.settings.get("confirm_launch", False)
         self.confirm_web = self.settings.get("confirm_web", False)
         self.confirm_exit = self.settings.get("confirm_exit", True)
@@ -5023,6 +5297,7 @@ class LauncherWindow(QMainWindow):
         self.browser_choice = self.settings.get("browser_choice", "system")
         self.browser_path = self.settings.get("browser_path", "")
         self.register_global_hotkey()
+        self._update_tray_tooltip()
         self.rebuild_tray_menu()
         self.refresh_apps()
 
@@ -5573,6 +5848,25 @@ class LauncherWindow(QMainWindow):
         region = path.toFillPolygon().toPolygon()
         self.setMask(region)
 
+    def closeEvent(self, event):
+        if getattr(self, "_quitting", False):
+            try:
+                event.accept()
+            except Exception:
+                pass
+            return
+
+        try:
+            event.ignore()
+        except Exception:
+            return
+
+        self._maybe_reset_home_state()
+        if getattr(self, "show_in_taskbar", False):
+            self._minimize_to_taskbar()
+        else:
+            self.animate_hide()
+
     def changeEvent(self, event):
         if event.type() == QEvent.WindowStateChange:
             if self.isMinimized() and self.collapse_on_minimize:
@@ -5590,6 +5884,15 @@ class LauncherWindow(QMainWindow):
                         pass
         elif event.type() == QEvent.WindowDeactivate:
             self._maybe_hide_on_deactivate()
+        else:
+            theme_events = []
+            for name in ("ApplicationPaletteChange", "PaletteChange", "ThemeChange", "StyleChange"):
+                try:
+                    theme_events.append(getattr(QEvent, name))
+                except Exception:
+                    pass
+            if theme_events and event.type() in theme_events:
+                self._schedule_system_theme_check()
         super().changeEvent(event)
 
     def resizeEvent(self, event):
@@ -5609,18 +5912,50 @@ class LauncherWindow(QMainWindow):
     def _maybe_hide_on_deactivate(self):
         if not self.isVisible() or self._is_hiding or self._is_showing:
             return
+        if getattr(self, "show_in_taskbar", False) and self.isMinimized():
+            return
         if self._tray_menu_open or self._suppress_auto_hide:
             return
+        # Focus transitions around modal popups can briefly report no activeWindow(),
+        # which previously caused us to hide/minimize the main window when a popup
+        # (e.g., notice/update dialogs) was being dismissed. Delay and re-check.
+        try:
+            if hasattr(self, "_auto_hide_timer") and self._auto_hide_timer:
+                self._auto_hide_timer.start()
+        except Exception:
+            pass
+
+    def _auto_hide_if_needed(self):
+        if not self.isVisible() or self._is_hiding or self._is_showing:
+            return
+        if getattr(self, "show_in_taskbar", False) and self.isMinimized():
+            return
+        if self._tray_menu_open or self._suppress_auto_hide:
+            return
+
+        modal = QApplication.activeModalWidget()
+        if modal and (modal is self or self.isAncestorOf(modal)):
+            return
+        popup = QApplication.activePopupWidget()
+        if popup and (popup is self or self.isAncestorOf(popup)):
+            return
+
         active = QApplication.activeWindow()
-        if not active or (active is not self and not self.isAncestorOf(active)):
-            self._maybe_reset_home_state()
-            if self.collapse_on_minimize:
-                self.collapse_all_categories()
-            if hasattr(self, "options_panel") and self.options_panel:
-                try:
-                    self.options_panel.lock_security()
-                except RuntimeError:
-                    pass
+        if active and (active is self or self.isAncestorOf(active)):
+            return
+
+        self._maybe_reset_home_state()
+        if self.collapse_on_minimize:
+            self.collapse_all_categories()
+        if hasattr(self, "options_panel") and self.options_panel:
+            try:
+                self.options_panel.lock_security()
+            except RuntimeError:
+                pass
+
+        if getattr(self, "show_in_taskbar", False):
+            self._minimize_to_taskbar()
+        else:
             self.animate_hide()
 
     def _maybe_reset_home_state(self):
@@ -6047,7 +6382,13 @@ if __name__ == "__main__":
         window._set_temp_always_on_top(True)
     start_hidden = bool(window.start_minimized and not force_show)
     if start_hidden:
-        window.hide()
+        if getattr(window, "show_in_taskbar", False):
+            try:
+                window.showMinimized()
+            except Exception:
+                window.hide()
+        else:
+            window.hide()
     else:
         window.animate_show()
         # Ensure window is actually brought forward on startup.

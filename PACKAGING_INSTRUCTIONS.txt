@@ -12,7 +12,14 @@ exactly to avoid missing assets or broken runtime behavior.
 
 Current Version
 ---------------
-- Portable X version: 1.2.0
+- Portable X version: 1.3.0
+
+NOTE: If you update the version, bump it in:
+- app_info.py (DEFAULT_APP_VERSION)
+- version.txt
+- installer.iss (MyAppVersion)
+- README.md
+- This file (Current Version + checklist text)
 
 
 Prerequisites
@@ -41,16 +48,12 @@ These files/folders must exist in the project root:
 - PortableApps\ (full folder tree)
 - folder icons\ (documents.ico, downloads.ico, music.ico, pictures.ico, videos.ico)
 
-Optional private-update token file (kept out of settings.ini):
+GitHub/ownership tokens and settings are user data and must NOT be bundled:
 - PortableApps\PortableX\Data\github_token.txt
-  If present at build time, the installer bundles it and the app will use it.
-  (Do not commit this file to git.)
-
-Optional ownership verification token file (kept out of settings.ini):
 - PortableApps\PortableX\Data\ownership_token.txt
-  If ownership verification is enabled in code, the app will refuse to run
-  without this token (or PORTABLEX_OWNERSHIP_TOKEN).
-  If present at build time, the installer bundles it.
+- PortableApps\PortableX\Data\settings.ini
+The installer overwrites app files but leaves these files alone so updates do not
+wipe credentials or configuration.
 
 Browser installers:
 - Downloaded on demand by the installer (no local files required).
@@ -130,8 +133,8 @@ Verification Checklist (Mandatory)
    - {app}\PortableApps\PortableX\Installers
    - BravePortable is copied as a folder
 8) Version strings are correct:
-   - About > Software shows "Portable X v1.2.0" and "Version: 1.2.0"
-   - Notice title shows "Portable X v1.2.0 - Notice"
+   - About > Software shows "Portable X v1.3.0" and "Version: 1.3.0"
+   - Notice title shows "Portable X v1.3.0 - Notice"
 
 
 Known Warning Messages (Safe to Ignore)

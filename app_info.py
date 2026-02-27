@@ -5,7 +5,7 @@ APP_NAME = "Portable X"
 APP_AUTHOR = "Jacob Nathan"
 
 VERSION_FILE_NAME = "version.txt"
-DEFAULT_APP_VERSION = "1.2.0"
+DEFAULT_APP_VERSION = "1.3.0"
 
 # GitHub update source (optional).
 # You can override this at runtime via settings.ini:
@@ -40,12 +40,19 @@ def get_base_dir():
 
 def read_version_file(base_dir=None):
     base_dir = base_dir or get_base_dir()
-    path = os.path.join(base_dir, VERSION_FILE_NAME)
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            return f.read().strip()
-    except Exception:
-        return ""
+    candidates = [
+        os.path.join(base_dir, VERSION_FILE_NAME),
+        os.path.join(base_dir, "_internal", VERSION_FILE_NAME),
+    ]
+    for path in candidates:
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                value = f.read().strip()
+            if value:
+                return value
+        except Exception:
+            continue
+    return ""
 
 
 def get_app_version(base_dir=None):

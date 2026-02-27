@@ -322,13 +322,6 @@ class ColorGridPicker(QWidget):
 
     def _apply_styles(self):
         dark = COLOR_BG_START.lightness() < 128
-        tip_bg = QColor("#1b1f26") if dark else QColor("#FDFDFD")
-        tip_text = QColor(COLOR_TEXT_MAIN)
-        palette = QPalette()
-        palette.setColor(QPalette.ToolTipBase, tip_bg)
-        palette.setColor(QPalette.ToolTipText, tip_text)
-        QToolTip.setPalette(palette)
-        QToolTip.setFont(QFont(FONT_FAMILY, 11))
         base_dir = get_base_dir()
         icon_dir = os.path.join(base_dir, "PortableApps", "PortableX", "Graphics", "settingsicons")
         custom_icon_path = os.path.join(icon_dir, "colorwheel.png")
@@ -2476,29 +2469,25 @@ class SettingRow(AnimatableWidget):
         self.anim.setEasingCurve(QEasingCurve.OutQuad)
 
     def enterEvent(self, event):
-        if self.disable_hover:
-            super().enterEvent(event)
-            return
-        self.anim.stop()
-        self.anim.setStartValue(self._bg_color)
-        self.anim.setEndValue(COLOR_HOVER)
-        self.anim.start()
-        if isinstance(self.control, ToggleSwitch):
-            self.control.set_hovered(True)
+        if not self.disable_hover:
+            self.anim.stop()
+            self.anim.setStartValue(self._bg_color)
+            self.anim.setEndValue(COLOR_HOVER)
+            self.anim.start()
+            if isinstance(self.control, ToggleSwitch):
+                self.control.set_hovered(True)
         if self._tooltip_text:
             self._tooltip_timer.start()
         super().enterEvent(event)
 
     def leaveEvent(self, event):
-        if self.disable_hover:
-            super().leaveEvent(event)
-            return
-        self.anim.stop()
-        self.anim.setStartValue(self._bg_color)
-        self.anim.setEndValue(QColor(0, 0, 0, 0))
-        self.anim.start()
-        if isinstance(self.control, ToggleSwitch):
-            self.control.set_hovered(False)
+        if not self.disable_hover:
+            self.anim.stop()
+            self.anim.setStartValue(self._bg_color)
+            self.anim.setEndValue(QColor(0, 0, 0, 0))
+            self.anim.start()
+            if isinstance(self.control, ToggleSwitch):
+                self.control.set_hovered(False)
         self._tooltip_timer.stop()
         QToolTip.hideText()
         super().leaveEvent(event)
@@ -2523,7 +2512,8 @@ class SettingRow(AnimatableWidget):
     def _show_tooltip(self):
         if not self._tooltip_text:
             return
-        QToolTip.showText(QCursor.pos(), self._tooltip_text, self)
+        # Don't pass a widget palette here; use the global tooltip style/palette.
+        QToolTip.showText(QCursor.pos(), self._tooltip_text)
 
 
 class OptionsPanel(QWidget):
@@ -2558,6 +2548,7 @@ class OptionsPanel(QWidget):
     show_search_toggled = Signal(bool)
     focus_search_toggled = Signal(bool)
     show_in_taskbar_toggled = Signal(bool)
+    tray_tooltip_name_changed = Signal(str)
     confirm_launch_toggled = Signal(bool)
     confirm_web_toggled = Signal(bool)
     confirm_exit_toggled = Signal(bool)
@@ -2810,8 +2801,10 @@ class OptionsPanel(QWidget):
             "Keep menu visible after launch": "Do not hide the launcher after starting an app.",
             "Start minimized to tray": "Launch directly to the system tray.",
             "Show in taskbar": "Show the launcher in the Windows taskbar.",
+            "Tray tooltip name": "Custom system tray hover text. Leave blank to use the drive name.",
             "Always on top": "Keep the launcher above other windows.",
             "Show search bar": "Show the search bar on the home screen.",
+            "Focus search bar on open": "Automatically focus the search bar when the launcher opens.",
             "Search in app descriptions": "Include app descriptions in search results.",
             "Create password": "Create a new security password.",
             "Change password": "Update the security password.",
@@ -2822,6 +2815,7 @@ class OptionsPanel(QWidget):
             "Confirm before exiting app": "Ask before closing the launcher.",
             "Keep app unlocked for session": "Keep the main app unlocked until it is fully closed.",
             "Trusted devices": "Clear the saved PCs that auto-unlock the launcher.",
+            "Drive security warning": "Passwords only lock the launcher UI; they do not encrypt your drive.",
             "Fade menu in and out": "Use a fade animation when showing or hiding the menu.",
             "Theme": "Choose light, dark, or system theme.",
             "GUI Scale": "Scale the main window UI. Restart required.",
@@ -2849,9 +2843,12 @@ class OptionsPanel(QWidget):
             "Export settings": "Save your current settings.ini to a file.",
             "Startup apps": "Apps that launch when the launcher starts.",
             "Fix settings": "Run the settings repair tool.",
+            "Auto-check for updates": "Automatically check GitHub for updates in the background.",
+            "Check for updates": "Check GitHub now to see if an update is available.",
             "Default browser": "Browser used for web searches.",
             "Restart app": "Restart the launcher.",
             "Exit application": "Close the launcher.",
+            "About": "View system info, version, and software details.",
             }
 
         for category in categories:
@@ -2869,6 +2866,15 @@ class OptionsPanel(QWidget):
                 self.add_row("Behavior", self.start_minimized_row)
                 self.show_in_taskbar_row = self.make_toggle_row("Show in taskbar", self.settings.get("show_in_taskbar", False), self.show_in_taskbar_toggled)
                 self.add_row("Behavior", self.show_in_taskbar_row)
+                self.tray_tooltip_name_row = self.make_button_row(
+                    "Tray tooltip name",
+                    self.edit_tray_tooltip_name,
+                    button_text="Edit",
+                    width=SMALL_CONTROL_WIDTH,
+                    height=SMALL_CONTROL_HEIGHT,
+                    font_size=SMALL_CONTROL_FONT_SIZE,
+                )
+                self.add_row("Behavior", self.tray_tooltip_name_row)
                 self.add_row("Behavior", self.make_toggle_row("Always on top", self.settings.get("always_on_top", False), self.always_on_top_toggled))
 
             elif category == "Search":
@@ -3647,6 +3653,28 @@ class OptionsPanel(QWidget):
         if hasattr(self, "mini_preview") and self.mini_preview:
             self.mini_preview.update_config(self.settings)
         self.mini_menu_text_color_changed.emit(value or "")
+
+    def edit_tray_tooltip_name(self):
+        current = str(self.settings.get("tray_tooltip_name", "") or "")
+        text, ok = QInputDialog.getText(
+            self,
+            "Tray Tooltip Name",
+            "Custom name for the system tray tooltip (leave blank to use drive name):",
+            QLineEdit.Normal,
+            current,
+        )
+        if not ok:
+            return
+        value = (text or "").strip()
+        self.settings["tray_tooltip_name"] = value
+        try:
+            if hasattr(self, "tray_tooltip_name_row") and self.tray_tooltip_name_row:
+                btn = getattr(self.tray_tooltip_name_row, "control", None)
+                if btn:
+                    btn.setToolTip(value or "Using drive name")
+        except Exception:
+            pass
+        self.tray_tooltip_name_changed.emit(value)
 
     def open_home_shortcuts_dialog(self):
         dlg = QDialog(self)

@@ -1,6 +1,6 @@
 ; PortableX installer
 #define MyAppName "PortableX"
-#define MyAppVersion "1.2.0"
+#define MyAppVersion "1.3.0"
 #define MyAppPublisher "PortableX"
 #define MyAppExeName "PortableX.exe"
 
@@ -40,12 +40,6 @@ Source: "PortableApps\PortableX\Graphics\*"; DestDir: "{app}\PortableApps\Portab
 Source: "PortableApps\PortableX\Graphics\profilepic\*"; DestDir: "{app}\PortableApps\PortableX\Graphics\profilepic"; Flags: recursesubdirs createallsubdirs onlyifdoesntexist
 Source: "PortableApps\PortableX\Data\brave appinfo\appinfo\*"; DestDir: "{app}\PortableApps\PortableX\Data\brave appinfo\appinfo"; Flags: recursesubdirs createallsubdirs onlyifdoesntexist
 Source: "folder icons\*"; DestDir: "{app}\PortableApps\PortableX\folder icons"; Flags: recursesubdirs createallsubdirs
-#if FileExists("PortableApps\\PortableX\\Data\\github_token.txt")
-Source: "PortableApps\PortableX\Data\github_token.txt"; DestDir: "{app}\PortableApps\PortableX\Data"; Flags: ignoreversion
-#endif
-#if FileExists("PortableApps\\PortableX\\Data\\ownership_token.txt")
-Source: "PortableApps\PortableX\Data\ownership_token.txt"; DestDir: "{app}\PortableApps\PortableX\Data"; Flags: ignoreversion
-#endif
 Source: "PortableApps\PortableX\Graphics\browsericons\brave.png"; Flags: dontcopy
 Source: "PortableApps\PortableX\Graphics\browsericons\chrome.png"; Flags: dontcopy
 Source: "PortableApps\PortableX\Graphics\browsericons\edge.png"; Flags: dontcopy
@@ -222,7 +216,7 @@ begin
           if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
             CopyDir(SourceDir + '\' + FindRec.Name, DestDir + '\' + FindRec.Name)
           else
-            FileCopy(SourceDir + '\' + FindRec.Name, DestDir + '\' + FindRec.Name, True);
+            CopyFile(SourceDir + '\' + FindRec.Name, DestDir + '\' + FindRec.Name, True);
         end;
       until not FindNext(FindRec);
     finally
@@ -279,6 +273,96 @@ begin
     appInfoDst := ExpandConstant('{app}\PortableApps\BravePortable\app\appinfo');
     if DirExists(appInfoSrc) then
       CopyDir(appInfoSrc, appInfoDst);
+  end;
+end;
+
+function MoveFileOrCopyDelete(const SrcPath, DstPath: string): Boolean;
+begin
+  Result := False;
+  if (SrcPath = '') or (DstPath = '') then
+    Exit;
+  if not FileExists(SrcPath) then
+    Exit;
+
+  ForceDirectories(ExtractFileDir(DstPath));
+
+  if RenameFile(SrcPath, DstPath) then begin
+    Result := True;
+    Exit;
+  end;
+
+  if CopyFile(SrcPath, DstPath, False) then begin
+    DeleteFile(SrcPath);
+    Result := True;
+  end;
+end;
+
+procedure CleanupPortableXUpgrade;
+var
+  BaseDir: string;
+  DataDir: string;
+  BackupDir: string;
+  Stamp: string;
+  LegacyIni: string;
+  LegacyIniBak: string;
+  NewIni: string;
+  InstallersDir: string;
+begin
+  try
+    Log('CleanupPortableXUpgrade: start');
+    BaseDir := ExpandConstant('{app}\PortableApps\PortableX');
+    Log('CleanupPortableXUpgrade: BaseDir=' + BaseDir);
+    Log('CleanupPortableXUpgrade: checking BaseDir exists');
+    if not DirExists(BaseDir) then begin
+      Log('CleanupPortableXUpgrade: BaseDir missing, skipping');
+      Exit;
+    end;
+    Log('CleanupPortableXUpgrade: BaseDir exists');
+
+    DataDir := AddBackslash(BaseDir) + 'Data';
+    Log('CleanupPortableXUpgrade: DataDir=' + DataDir);
+    BackupDir := AddBackslash(DataDir) + '_old';
+    Log('CleanupPortableXUpgrade: BackupDir=' + BackupDir);
+    Stamp := GetDateTimeString('yyyymmddhhnnss', '-', '-');
+    Log('CleanupPortableXUpgrade: Stamp=' + Stamp);
+
+    LegacyIni := AddBackslash(BaseDir) + 'settings.ini';
+    LegacyIniBak := AddBackslash(BaseDir) + 'settings.ini.bak';
+    NewIni := AddBackslash(DataDir) + 'settings.ini';
+    Log('CleanupPortableXUpgrade: LegacyIni=' + LegacyIni);
+    Log('CleanupPortableXUpgrade: LegacyIniBak=' + LegacyIniBak);
+    Log('CleanupPortableXUpgrade: NewIni=' + NewIni);
+
+    if FileExists(LegacyIni) then begin
+      Log('CleanupPortableXUpgrade: found legacy settings.ini');
+      if not FileExists(NewIni) then begin
+        Log('CleanupPortableXUpgrade: migrating settings.ini -> Data\\settings.ini');
+        MoveFileOrCopyDelete(LegacyIni, NewIni);
+      end else begin
+        Log('CleanupPortableXUpgrade: Data\\settings.ini exists, archiving legacy settings.ini');
+        MoveFileOrCopyDelete(LegacyIni, AddBackslash(BackupDir) + 'settings.legacy-' + Stamp + '.ini');
+      end;
+    end;
+
+    if FileExists(LegacyIniBak) then begin
+      Log('CleanupPortableXUpgrade: archiving legacy settings.ini.bak');
+      MoveFileOrCopyDelete(LegacyIniBak, AddBackslash(BackupDir) + 'settings.ini.bak-' + Stamp + '.bak');
+    end;
+
+    InstallersDir := AddBackslash(BaseDir) + 'Installers';
+    Log('CleanupPortableXUpgrade: InstallersDir=' + InstallersDir);
+    if DirExists(InstallersDir) then begin
+      Log('CleanupPortableXUpgrade: removing legacy Installers folder');
+      if not DelTree(InstallersDir, False, True, True) then begin
+        Log('CleanupPortableXUpgrade: DelTree failed, moving Installers to Data\\_old');
+        ForceDirectories(BackupDir);
+        RenameFile(InstallersDir, AddBackslash(BackupDir) + 'Installers-' + Stamp);
+      end;
+    end;
+
+    Log('CleanupPortableXUpgrade: done');
+  except
+    Log('CleanupPortableXUpgrade: exception; continuing install');
   end;
 end;
 
@@ -382,6 +466,7 @@ var
   InstallerPath: string;
 begin
   if CurStep = ssInstall then begin
+    CleanupPortableXUpgrade;
     IniPath := ExpandConstant('{app}\PortableApps\PortableX\Data\settings.ini');
     if not FileExists(IniPath) then begin
       ForceDirectories(ExtractFileDir(IniPath));
