@@ -3,6 +3,11 @@ Created by Jacob Nathan.
 
 Portable X is a portable application launcher and organizer for your PortableApps setup. It helps you scan, manage, and launch apps from your drive, and provides system-style folders and settings for your portable environment.
 
+
+| App library | Launch menu |
+| --- | --- |
+| ![App library](https://jacobport.pages.dev/assets/work/portable-x-apps.webp) | ![Launch menu](https://jacobport.pages.dev/assets/work/portable-x-menu.webp) |
+
 ## Features
 - Scans `PortableApps\` and reads `appinfo.ini` metadata when available
 - Categories, favorites, renames, and hidden apps
@@ -43,3 +48,7 @@ From the project root:
 python -m PyInstaller PortableX.spec
 tools\innosetup\ISCC.exe installer.iss
 ```
+
+## Licence
+
+[Personal use only](LICENSE.txt). Copying, modifying, distributing or selling the software is not permitted under those terms.
