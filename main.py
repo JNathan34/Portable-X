@@ -70,10 +70,8 @@ NOTICE_BODY = (
     "- Aim for at least 100 MB/s read and 50 MB/s write for smooth app launching.\n"
     "- Avoid very slow USB 2.0 drives, as they can cause long load times.\n\n"
     "Hotkey: Press Ctrl + R to open/close the menu.\n\n"
-    "This software is for your personal use only.\n"
-    "You may not share, copy, redistribute, or claim any part of this program as your own.\n"
-    "Do not remove this notice.\n\n"
-    "All rights are reserved by the creator."
+    "Original Portable X source is licensed under MIT. Keep the copyright and licence notices when sharing copies.\n"
+    "Bundled third-party components and artwork keep their own terms."
 )
 
 BASE_CATEGORIES = [

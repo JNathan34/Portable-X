@@ -32,6 +32,7 @@ ArchitecturesAllowed=x64
 ArchitecturesInstallIn64BitMode=x64
 
 [Files]
+Source: "LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "dist\PortableX\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs
 Source: "icon.png"; DestDir: "{app}"; Flags: ignoreversion
 Source: "PortableApps\PortableX\App\*"; DestDir: "{app}\PortableApps\PortableX\App"; Flags: recursesubdirs createallsubdirs

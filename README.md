@@ -33,9 +33,7 @@ Recommended USB setup:
 
 Hotkey: Press Ctrl + R to open/close the menu.
 
-This software is for your personal use only. You may not share, copy, redistribute, or claim any part of this program as your own. Do not remove this notice.
-
-All rights are reserved by the creator.
+New builds identify the original Portable X code as MIT-licensed. The creator credit remains in the app.
 
 ## About (In-App)
 - Software: Portable X v1.3.2
@@ -51,4 +49,6 @@ tools\innosetup\ISCC.exe installer.iss
 
 ## Licence
 
-[Personal use only](LICENSE.txt). Copying, modifying, distributing or selling the software is not permitted under those terms.
+The original Portable X source and documentation owned by Jacob Nathan are available under the [MIT License](LICENSE.txt). You may copy, modify, distribute or sell the covered code if you retain the copyright and permission notices.
+
+This grant does not cover separately licensed software or assets, including bundled dependencies, third-party apps and their logos. Keep their existing notices and check their terms before redistributing a bundle. Prebuilt executables and installers already in the repository were not rebuilt and may still display the legacy notice.
